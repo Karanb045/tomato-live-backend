@@ -113,6 +113,12 @@ public class OrderService {
             jdbc.update(
                 "UPDATE orders SET status = ?, updated_at = CURRENT_TIMESTAMP(6) WHERE id = ?",
                 target.name(), orderId.toString());
+            if (target == OrderStatus.CANCELLED && "PAID".equals(order.paymentStatus())) {
+                jdbc.update(
+                    "UPDATE payment_event SET outcome = 'REFUND_REQUIRED' " +
+                        "WHERE order_id = ? AND outcome = 'APPLIED'",
+                    orderId.toString());
+            }
             insertEvent(orderId, order.status(), target, principal);
             return new OrderResponse(order.id(), target, order.total());
         }));

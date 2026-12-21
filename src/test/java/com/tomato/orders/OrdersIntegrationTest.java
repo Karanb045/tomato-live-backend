@@ -33,6 +33,7 @@ import org.springframework.test.web.servlet.MvcResult;
     "jwt.secret=phase2-integration-test-secret-key-at-least-32-bytes",
     "admin.username=phase2-admin",
     "admin.password=phase2-admin-password",
+    "payment.webhook.secret=phase2-integration-test-webhook-secret",
     "eval.hooks-enabled=false"
 })
 @AutoConfigureMockMvc
@@ -67,7 +68,7 @@ class OrdersIntegrationTest extends Phase1IntegrationTestBase {
     @Test
     void migrationsRunAndCreateOrdersAndIdempotencyIndexes() {
         Integer migrationCount = jdbc.queryForObject(
-            "SELECT COUNT(*) FROM flyway_schema_history WHERE version IN ('1', '2') AND success = TRUE",
+            "SELECT COUNT(*) FROM flyway_schema_history WHERE version IN ('1', '2', '3') AND success = TRUE",
             Integer.class);
         Integer customerIndexCount = jdbc.queryForObject(
             "SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics " +
@@ -80,7 +81,7 @@ class OrdersIntegrationTest extends Phase1IntegrationTestBase {
                 "AND column_name = 'idempotency_key' AND collation_name = 'utf8mb4_bin'",
             Integer.class);
 
-        assertEquals(2, migrationCount);
+        assertEquals(3, migrationCount);
         assertEquals(1, customerIndexCount);
         assertEquals(1, idempotencyCollationCount);
     }

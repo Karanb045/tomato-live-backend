@@ -20,6 +20,7 @@ import org.springframework.http.MediaType;
     "jwt.secret=phase1-integration-test-secret-key-at-least-32-bytes",
     "admin.username=phase1-admin",
     "admin.password=phase1-admin-password",
+    "payment.webhook.secret=phase1-integration-test-webhook-secret",
     "eval.hooks-enabled=false"
 })
 @AutoConfigureMockMvc

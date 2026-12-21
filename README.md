@@ -7,20 +7,13 @@ Phase 1 provides the Spring Boot skeleton, MySQL 8/Flyway schema, Redis connecti
 Requirements: Java 21, Maven 3.9+, Docker Desktop with its engine running, and network access to pull the MySQL 8, Redis, and Java images.
 MySQL is exposed on host port `3307` (container port `3306`) to avoid colliding with a local MySQL server.
 
+Compose automatically loads the repository-root `.env` file. Create it from `.env.example` if needed, replace the placeholders, and keep the MySQL passwords consistent with an existing database volume. `.env` is ignored by Git and excluded from the Docker build context.
+
 Run from PowerShell:
 
 ```powershell
 Set-Location D:\project\Tomato
-$bytes = New-Object byte[] 48
-$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-$rng.GetBytes($bytes)
-$env:JWT_SECRET = [Convert]::ToBase64String($bytes)
-$rng.Dispose()
-$env:ADMIN_PASSWORD = Read-Host "Choose an admin password"
-$env:MYSQL_PASSWORD = Read-Host "Choose a local MySQL application password"
-$env:MYSQL_ROOT_PASSWORD = Read-Host "Choose a local MySQL root password"
-$env:ADMIN_USERNAME = "admin"
-$env:EVAL_HOOKS_ENABLED = "false"
+if (-not (Test-Path .env)) { Copy-Item .env.example .env; throw "Set the required values in .env before continuing" }
 
 docker compose up --build -d
 docker compose ps
@@ -61,15 +54,23 @@ New orders are `PLACED` with `payment_status` `PENDING`. Reusing an idempotency 
 
 `POST /api/orders/{id}/status` accepts `{"status":"..."}`. Restaurants can accept/ready their own orders; acceptance requires `payment_status=PAID`. Only the assigned rider can mark `PICKED_UP` or `DELIVERED`. Customers can cancel their own `PLACED` orders; restaurants can cancel their own `PLACED`/`ACCEPTED` orders; admins can cancel `PLACED`/`ACCEPTED`/`READY` orders. Illegal transitions return `409`. `GET /api/orders/{id}` allows the owning customer, owning restaurant, assigned rider, or admin. Phase 2 creates a new Flyway `V2` migration; it does not edit `V1`.
 
+## Phase 3: payment webhook
+
+`POST /api/payments/webhook` is public and authenticates requests only with `X-Signature`; it does not require a JWT. The required header format is `t=<unix seconds>,v1=<hex HMAC-SHA256>`, where the HMAC key is `PAYMENT_WEBHOOK_SECRET` and the signed bytes are the exact UTF-8 bytes of `<timestamp>.<raw request body>`. Missing, malformed, incorrect, or more-than-five-minute-old/future signatures return `401`. The request body must be a `payment.succeeded` event with `id`, `data.order_id`, and integer `data.amount`; amounts use the same integer minor currency units as order totals.
+
+The webhook rejects unknown orders with `404` and mismatched amounts with `409`. The unique event ID and payment update are committed together; replaying an event returns `409` without applying it again. A successful payment always records `payment_status=PAID`, but payment for an already-cancelled order is saved with outcome `REFUND_REQUIRED` and does not change the order’s `CANCELLED` status. If cancellation happens after payment was applied, its event is also marked `REFUND_REQUIRED`. The new Flyway `V3` migration adds this outcome; earlier migrations are unchanged.
+
+`PAYMENT_WEBHOOK_SECRET` is required and non-blank for every profile; the app fails to start if it is missing. Docker Compose also requires it. Supply it from a secret manager in deployments and never commit it. For local Compose, provide it in `.env`.
+
 Eval is **off by default**; a request to `/api/eval/actors` returns HTTP 404 with the standard error object. To explicitly enable it for local testing, set `$env:EVAL_HOOKS_ENABLED = "true"` and run `docker compose up -d --force-recreate app`. Run it with `"false"` (or unset) to disable it again and recreate the app container.
 
 `mvn test` runs the unit and Testcontainers integration tests against fresh real MySQL 8 and Redis containers. A functioning Docker engine is required. `docker compose down` stops the app and dependencies while preserving the database volume.
 
 ## Configuration and security
 
-- The default profile requires non-blank `JWT_SECRET` (at least 32 bytes), `ADMIN_PASSWORD`, and `SPRING_DATASOURCE_PASSWORD`. The application refuses to start if the JWT secret or admin password is missing. Docker Compose also requires `MYSQL_PASSWORD` and `MYSQL_ROOT_PASSWORD`.
+- Normal-profile startup requires non-blank `JWT_SECRET` (at least 32 bytes), `ADMIN_PASSWORD`, `PAYMENT_WEBHOOK_SECRET`, and `SPRING_DATASOURCE_PASSWORD`; Compose supplies `SPRING_DATASOURCE_PASSWORD` from `MYSQL_PASSWORD`. The application refuses to start if the JWT secret, admin password, or payment webhook secret is missing. Docker Compose requires `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `JWT_SECRET`, `ADMIN_PASSWORD`, and `PAYMENT_WEBHOOK_SECRET`.
 - The explicit `local` Spring profile provides development-only JWT/admin-password defaults; activate it deliberately with `$env:SPRING_PROFILES_ACTIVE = "local"`. Do not use that profile or its defaults in a public deployment.
-- Compose passes `JWT_SECRET`, `ADMIN_PASSWORD`, and `SPRING_PROFILES_ACTIVE` through only when set. To use the explicit local-profile exception with Compose, set `$env:SPRING_PROFILES_ACTIVE = "local"` and `$env:MYSQL_PASSWORD` / `$env:MYSQL_ROOT_PASSWORD` to local database passwords, then run `docker compose up --build -d`; the local profile will provide the two development credentials.
+- Compose passes `JWT_SECRET`, `ADMIN_PASSWORD`, and `SPRING_PROFILES_ACTIVE` through when set; `PAYMENT_WEBHOOK_SECRET` is always required. To use the explicit local-profile exception with Compose, set `$env:SPRING_PROFILES_ACTIVE = "local"` and `$env:MYSQL_PASSWORD` / `$env:MYSQL_ROOT_PASSWORD` to local database passwords, then run `docker compose up --build -d`; the local profile will provide the two development credentials, but `PAYMENT_WEBHOOK_SECRET` remains required.
 - Eval hooks default to disabled (`EVAL_HOOKS_ENABLED=false`).
 - Compose secrets are supplied via environment variables, not committed to this repository.
 - MySQL uses InnoDB, READ COMMITTED connection isolation, and UTC server/session/JVM timezones. Offer-expiry comparisons in the dispatch phase must use MySQL `SYSDATE(6)`.
@@ -77,10 +78,14 @@ Eval is **off by default**; a request to `/api/eval/actors` returns HTTP 404 wit
 - `/api/auth/login` accepts `{"username","password"}`. Eval actors receive UUID-based identities and JWTs directly.
 - Eval rider and restaurant locations are seeded near the supplied `near` coordinates.
 
-## MySQL switch verification
+## Initial MySQL switch verification (Phase 1)
 
 - `mvn test`: 13 tests run, 0 failures, 0 errors, 0 skipped. The Testcontainers integration tests used MySQL 8 and Redis.
 - The integration suite verified the Flyway migration, app authentication/error behavior, eval hooks, Redis health, and MySQL InnoDB, READ COMMITTED isolation, and UTC session timezone.
 - `docker compose config` validated, `docker compose up --build -d` built and started all services, and `/health` reported database and Redis `UP`.
 - Docker Compose maps host MySQL port `3307` to container port `3306`; port `3306` was already occupied locally.
-- No Phase 2 order endpoints, idempotency behavior, or order state machine were implemented.
+
+## Phase 3 verification
+
+- `mvn clean test`: 31 tests run, 0 failures, 0 errors, 0 skipped. The Testcontainers integration tests used real MySQL 8 and Redis containers.
+- Payment tests cover raw-byte HMAC signatures, missing/malformed/wrong and out-of-window signatures, malformed and unknown events, amount mismatch, replay, refund handling for cancelled orders, 100 parallel deliveries, and payment/cancellation races.

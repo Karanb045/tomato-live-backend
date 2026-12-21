@@ -38,11 +38,12 @@ services:
       - SPRING_DATA_REDIS_PORT=6379
       - TZ=UTC
       - JAVA_TOOL_OPTIONS=-Duser.timezone=UTC
-      - JWT_SECRET
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET before starting Compose}
       - SPRING_PROFILES_ACTIVE
       - EVAL_HOOKS_ENABLED=${EVAL_HOOKS_ENABLED:-false}
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
-      - ADMIN_PASSWORD
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:?Set ADMIN_PASSWORD before starting Compose}
+      - PAYMENT_WEBHOOK_SECRET=${PAYMENT_WEBHOOK_SECRET:?Set PAYMENT_WEBHOOK_SECRET before starting Compose}
     ports:
       - "8080:8080"
     depends_on:
