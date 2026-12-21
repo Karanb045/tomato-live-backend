@@ -1,0 +1,9 @@
+jwt:
+  secret: ${JWT_SECRET:local-only-jwt-secret-change-before-deployment}
+
+admin:
+  username: ${ADMIN_USERNAME:admin}
+  password: ${ADMIN_PASSWORD:local-only-admin-password}
+
+eval:
+  hooks-enabled: ${EVAL_HOOKS_ENABLED:false}

@@ -1,0 +1,9 @@
+target/
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+.github/modernize/
+tomato_live_build_plan.md
+*.log
