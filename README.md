@@ -53,9 +53,17 @@ $login = Invoke-RestMethod -Method Post http://localhost:8080/api/auth/login `
 $login.token
 ```
 
+## Phase 2: orders
+
+`POST /api/orders` requires a customer JWT and an `Idempotency-Key` header. The request uses the assumed body from the build plan: `restaurant_id`, `items` (`name`, `qty`, integer `price`), and `delivery_location` (`lat`, `lng`). Prices and `total` are integer minor currency units; `total` is calculated as the sum of `qty * price`.
+
+New orders are `PLACED` with `payment_status` `PENDING`. Reusing an idempotency key and the same validated request returns the original `201` response; using that key with a different body returns `409`. Order creation, its items, event, and idempotency record are stored in one transaction. Duplicate-key races return the winning response, and MySQL deadlocks are retried up to three attempts.
+
+`POST /api/orders/{id}/status` accepts `{"status":"..."}`. Restaurants can accept/ready their own orders; acceptance requires `payment_status=PAID`. Only the assigned rider can mark `PICKED_UP` or `DELIVERED`. Customers can cancel their own `PLACED` orders; restaurants can cancel their own `PLACED`/`ACCEPTED` orders; admins can cancel `PLACED`/`ACCEPTED`/`READY` orders. Illegal transitions return `409`. `GET /api/orders/{id}` allows the owning customer, owning restaurant, assigned rider, or admin. Phase 2 creates a new Flyway `V2` migration; it does not edit `V1`.
+
 Eval is **off by default**; a request to `/api/eval/actors` returns HTTP 404 with the standard error object. To explicitly enable it for local testing, set `$env:EVAL_HOOKS_ENABLED = "true"` and run `docker compose up -d --force-recreate app`. Run it with `"false"` (or unset) to disable it again and recreate the app container.
 
-`mvn test` runs 13 tests: four Docker-independent unit tests plus nine Testcontainers integration tests against fresh real MySQL 8 and Redis containers. A functioning Docker engine is required. Expect all 13 to pass, including the migration, InnoDB/READ COMMITTED/UTC settings, auth/error behavior, both eval flag configurations, and dependency health checks. `docker compose down` stops the app and dependencies while preserving the database volume.
+`mvn test` runs the unit and Testcontainers integration tests against fresh real MySQL 8 and Redis containers. A functioning Docker engine is required. `docker compose down` stops the app and dependencies while preserving the database volume.
 
 ## Configuration and security
 

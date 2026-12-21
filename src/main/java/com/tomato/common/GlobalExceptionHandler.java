@@ -11,7 +11,10 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -36,6 +39,14 @@ public class GlobalExceptionHandler {
         String requestId = requestId(request);
         return ResponseEntity.badRequest().body(Map.of("error",
             new ApiError(ErrorCode.VALIDATION_FAILED, "Validation failed", details, requestId)));
+    }
+
+    @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class,
+        MissingServletRequestParameterException.class})
+    public ResponseEntity<Map<String, Object>> invalidRequest(Exception ex, HttpServletRequest request) {
+        String requestId = requestId(request);
+        return ResponseEntity.badRequest().body(Map.of("error",
+            new ApiError(ErrorCode.BAD_REQUEST, "Request is invalid", Map.of(), requestId)));
     }
 
     @ExceptionHandler(AuthenticationException.class)

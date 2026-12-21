@@ -9,7 +9,7 @@ services:
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD before starting Compose}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD before starting Compose}
     ports:
-      - "3306:3306"
+      - "3307:3306"
     volumes:
       - tomato-mysql:/var/lib/mysql
     healthcheck:
