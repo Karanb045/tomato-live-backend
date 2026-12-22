@@ -1,12 +1,25 @@
+[CmdletBinding()]
+param([string]$BaseUrl = "http://localhost:8080")
+
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Net.Http
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
-$baseUrl = "http://localhost:8080"
+$baseUrl = $BaseUrl.TrimEnd("/")
+$baseUri = $null
+if (-not [Uri]::TryCreate($baseUrl, [UriKind]::Absolute, [ref]$baseUri) -or
+    $baseUri.Scheme -notin @("http", "https")) {
+    throw "BaseUrl must be an absolute HTTP or HTTPS URL"
+}
+$remoteMode = -not $baseUri.IsLoopback
 $paymentSecret = $null
 $failure = $null
 $disableFailure = $null
+$remoteEvalDisabled = $false
+$remoteMigrationUnverified = $false
+$remoteLoadUnverified = $false
+$actors = $null
 
 function Invoke-Compose {
     param([string[]]$ComposeArgs)
@@ -117,6 +130,28 @@ function Invoke-Api {
 function Write-Pass {
     param([string]$Message)
     Write-Output "PASS: $Message"
+}
+
+function Write-Fail {
+    param([string]$Message)
+    Write-Output "FAIL: $Message"
+}
+
+function Read-LocalEnvValue {
+    param([string]$Name)
+
+    foreach ($line in Get-Content ".env") {
+        if ($line -match ("^\s*" + [regex]::Escape($Name) + "\s*=\s*(.*?)\s*$")) {
+            $value = $Matches[1]
+            if ($value.Length -ge 2 -and
+                (($value.StartsWith('"') -and $value.EndsWith('"')) -or
+                 ($value.StartsWith("'") -and $value.EndsWith("'")))) {
+                $value = $value.Substring(1, $value.Length - 2)
+            }
+            return $value
+        }
+    }
+    return $null
 }
 
 function Assert-StandardError {
@@ -232,31 +267,48 @@ function New-PaidReadyOrder {
 }
 
 try {
-    if (-not (Test-Path ".env")) {
-        throw "Repository .env is missing; create it from .env.example before running this verification"
-    }
+    if ($remoteMode) {
+        Wait-ForHealth
+        Write-Pass "Railway /health reports database and Redis UP"
+        $remoteMigrationUnverified = $true
+        Write-Fail "Flyway V4 cannot be verified through the public HTTP API"
+    } else {
+        if (-not (Test-Path ".env")) {
+            throw "Repository .env is missing; create it from .env.example before running this verification"
+        }
 
-    # This recreates containers but never removes the named MySQL volume.
-    $env:EVAL_HOOKS_ENABLED = "false"
-    Invoke-Compose -ComposeArgs @("up", "--build", "--force-recreate", "-d")
+        # This recreates containers but never removes the named MySQL volume.
+        $env:EVAL_HOOKS_ENABLED = "false"
+        Invoke-Compose -ComposeArgs @("up", "--build", "--force-recreate", "-d")
+        Wait-ForHealth
+        Write-Pass "Compose rebuilt and restarted; /health reports database and Redis UP"
+
+        $migration = Invoke-MySqlScalar `
+            "SELECT COUNT(*) FROM flyway_schema_history WHERE version='4' AND success=1"
+        if ($migration -ne "1") {
+            throw "Flyway V4 was not applied successfully"
+        }
+        $columns = Invoke-MySqlScalar `
+            "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='tomato' AND column_name='dispatch_round' AND table_name IN ('orders','offer')"
+        if ($columns -ne "2") {
+            throw "The V4 dispatch_round columns were not found on both orders and offer"
+        }
+        Write-Pass "Flyway V4 and both dispatch_round columns are present"
+
+        $env:EVAL_HOOKS_ENABLED = "true"
+        Invoke-Compose -ComposeArgs @("up", "-d", "--force-recreate", "app")
+    }
     Wait-ForHealth
-    Write-Pass "Compose rebuilt and restarted; /health reports database and Redis UP"
 
-    $migration = Invoke-MySqlScalar `
-        "SELECT COUNT(*) FROM flyway_schema_history WHERE version='4' AND success=1"
-    if ($migration -ne "1") {
-        throw "Flyway V4 was not applied successfully"
-    }
-    $columns = Invoke-MySqlScalar `
-        "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='tomato' AND column_name='dispatch_round' AND table_name IN ('orders','offer')"
-    if ($columns -ne "2") {
-        throw "The V4 dispatch_round columns were not found on both orders and offer"
-    }
-    Write-Pass "Flyway V4 and both dispatch_round columns are present"
+    $missingTokenRequestId = "phase4-missing-token"
+    $missingTokenResponse = Invoke-Api -Method "GET" `
+        -Path "/api/riders/00000000-0000-0000-0000-000000000001/offers" `
+        -ExtraHeaders @{ "X-Request-ID" = $missingTokenRequestId } `
+        -ExpectedStatus 401
+    Assert-StandardError -Response $missingTokenResponse `
+        -Code "UNAUTHORIZED" -RequestId $missingTokenRequestId
+    Write-Pass "Missing authentication returns the standard 401 JSON error over HTTP"
 
-    $env:EVAL_HOOKS_ENABLED = "true"
-    Invoke-Compose -ComposeArgs @("up", "-d", "--force-recreate", "app")
-    Wait-ForHealth
     $actorRequest = @{
         riders = 2
         restaurants = 1
@@ -264,35 +316,47 @@ try {
         near = @{lat = 12.97; lng = 77.59}
         rider_capacity = 2
     } | ConvertTo-Json -Depth 5 -Compress
-    $actors = Invoke-Api -Method "POST" `
-        -Path "/api/eval/actors" `
-        -Body $actorRequest `
-        -ExpectedStatus 200
+    try {
+        $actors = Invoke-Api -Method "POST" `
+            -Path "/api/eval/actors" `
+            -Body $actorRequest `
+            -ExpectedStatus 200
+    } catch {
+        if ($remoteMode -and $_.Exception.Message.Contains("EVAL_DISABLED")) {
+            $remoteEvalDisabled = $true
+            Write-Pass "Railway eval hooks are disabled; no Railway variables were changed"
+        }
+        throw
+    }
     if ($actors.riders.Count -ne 2 -or $actors.restaurants.Count -ne 1 -or $actors.customers.Count -ne 2) {
         throw "Eval actor endpoint returned an unexpected actor count"
     }
-    Write-Pass "Eval hooks enabled temporarily; HTTP actor creation returned two riders, one restaurant, and two customers"
-
-    $secretOutput = & docker compose exec -T app sh -c 'printf "%s" "$PAYMENT_WEBHOOK_SECRET"'
-    if ($LASTEXITCODE -ne 0) {
-        throw "Could not read the app's configured webhook secret for local signing"
+    if ($remoteMode) {
+        Write-Pass "HTTP actor creation returned two riders, one restaurant, and two customers"
+    } else {
+        Write-Pass "Eval hooks enabled temporarily; HTTP actor creation returned two riders, one restaurant, and two customers"
     }
-    $paymentSecret = ($secretOutput -join "").Trim()
+
+    if ($remoteMode) {
+        if (-not (Test-Path ".env")) {
+            throw "Local .env is required to sign the remote webhook; no values will be printed"
+        }
+        $paymentSecret = Read-LocalEnvValue -Name "PAYMENT_WEBHOOK_SECRET"
+    } else {
+        $secretOutput = & docker compose exec -T app sh -c 'printf "%s" "$PAYMENT_WEBHOOK_SECRET"'
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not read the app's configured webhook secret for local signing"
+        }
+        $paymentSecret = ($secretOutput -join "").Trim()
+    }
     if ([string]::IsNullOrWhiteSpace($paymentSecret)) {
-        throw "The app's webhook secret is empty"
+        throw "Webhook signing configuration is missing"
     }
 
     $script:restaurantToken = $actors.restaurants[0].token
     foreach ($riderActor in $actors.riders) {
         Send-RiderLocation -Rider $riderActor
     }
-    $missingTokenRequestId = "phase4-missing-token"
-    $missingTokenResponse = Invoke-Api -Method "GET" `
-        -Path "/api/riders/$($actors.riders[0].id)/offers" `
-        -ExtraHeaders @{ "X-Request-ID" = $missingTokenRequestId } `
-        -ExpectedStatus 401
-    Assert-StandardError -Response $missingTokenResponse `
-        -Code "UNAUTHORIZED" -RequestId $missingTokenRequestId
     $wrongOwnerRequestId = "phase4-wrong-rider"
     $wrongOwner = Invoke-Api -Method "GET" `
         -Path "/api/riders/$($actors.riders[0].id)/offers" `
@@ -380,32 +444,39 @@ try {
         -Body $deliveredBody `
         -ExpectedStatus 200
 
-    foreach ($riderActor in $actors.riders) {
-        $load = Invoke-MySqlScalar (
-            "SELECT CONCAT(current_load, ',', reserved_load) FROM rider WHERE id='" +
-            $riderActor.id + "'")
-        if ($load -ne "0,0") {
-            throw "Rider load after delivery was not zero for rider $($riderActor.id)"
+    if ($remoteMode) {
+        $remoteLoadUnverified = $true
+        Write-Fail "Rider current/reserved load cannot be inspected through the public HTTP API"
+    } else {
+        foreach ($riderActor in $actors.riders) {
+            $load = Invoke-MySqlScalar (
+                "SELECT CONCAT(current_load, ',', reserved_load) FROM rider WHERE id='" +
+                $riderActor.id + "'")
+            if ($load -ne "0,0") {
+                throw "Rider load after delivery was not zero for rider $($riderActor.id)"
+            }
         }
+        Write-Pass "Both riders have current_load=0 and reserved_load=0 after delivery"
     }
-    Write-Pass "Both riders have current_load=0 and reserved_load=0 after delivery"
 } catch {
     $failure = $_.Exception.Message
 } finally {
-    $env:EVAL_HOOKS_ENABLED = "false"
-    try {
-        Invoke-Compose -ComposeArgs @("up", "-d", "--force-recreate", "app")
-        Wait-ForHealth
-        $disabled = Invoke-Api -Method "POST" `
-            -Path "/api/eval/actors" `
-            -Body '{"riders":0,"restaurants":0,"customers":0,"near":{"lat":12.97,"lng":77.59},"rider_capacity":1}' `
-            -ExpectedStatus 404
-        if ($disabled.error.code -ne "EVAL_DISABLED") {
-            throw "Eval hooks did not return EVAL_DISABLED after being turned off"
+    if (-not $remoteMode) {
+        $env:EVAL_HOOKS_ENABLED = "false"
+        try {
+            Invoke-Compose -ComposeArgs @("up", "-d", "--force-recreate", "app")
+            Wait-ForHealth
+            $disabled = Invoke-Api -Method "POST" `
+                -Path "/api/eval/actors" `
+                -Body '{"riders":0,"restaurants":0,"customers":0,"near":{"lat":12.97,"lng":77.59},"rider_capacity":1}' `
+                -ExpectedStatus 404
+            if ($disabled.error.code -ne "EVAL_DISABLED") {
+                throw "Eval hooks did not return EVAL_DISABLED after being turned off"
+            }
+            Write-Pass "Eval hooks are off again; /api/eval/actors returns 404 EVAL_DISABLED"
+        } catch {
+            $disableFailure = $_.Exception.Message
         }
-        Write-Pass "Eval hooks are off again; /api/eval/actors returns 404 EVAL_DISABLED"
-    } catch {
-        $disableFailure = $_.Exception.Message
     }
 }
 
@@ -413,15 +484,28 @@ if ($null -ne $paymentSecret) {
     $paymentSecret = $null
 }
 if ($null -ne $failure) {
-    Write-Output "FAIL: Phase 4 live verification failed: $failure"
+    Write-Fail "Phase 4 live verification failed: $failure"
+    if ($remoteMode -and $remoteEvalDisabled) {
+        Write-Fail "Eval actor setup was blocked because Railway eval hooks are disabled"
+        Write-Fail "Wrong-rider 403, order/payment/status flow, offer dispatch/expiry, late acceptance, and rider-load checks were blocked because no test actors could be created"
+    }
     if ($null -ne $disableFailure) {
-        Write-Output "FAIL: Additionally, restoring eval hooks to off failed: $disableFailure"
+        Write-Fail "Additionally, restoring eval hooks to off failed: $disableFailure"
     }
     exit 1
 }
 if ($null -ne $disableFailure) {
-    Write-Output "FAIL: Eval hooks may still be enabled: $disableFailure"
+    Write-Fail "Eval hooks may still be enabled: $disableFailure"
     exit 1
 }
 
-Write-Output "Phase 4 live verification passed. No Docker volume was removed."
+if ($remoteMode) {
+    Write-Pass "Railway environment variables, including eval hooks, were left unchanged"
+    if ($remoteMigrationUnverified -or $remoteLoadUnverified) {
+        Write-Output "Remote HTTP checks completed; database-only assertions remain FAIL/unverified. No Docker commands or Railway variable changes were performed."
+        exit 1
+    }
+    Write-Pass "Remote Phase 4 HTTP flow passed. Railway variables were not changed."
+} else {
+    Write-Output "Phase 4 live verification passed. No Docker volume was removed."
+}

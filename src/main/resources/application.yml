@@ -48,3 +48,7 @@ management:
     web:
       exposure:
         include: health,info
+
+# Railway injects PORT; retain 8080 for local development and Compose.
+server:
+  port: ${PORT:8080}

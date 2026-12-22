@@ -21,13 +21,20 @@ import org.springframework.http.MediaType;
     "admin.username=phase1-admin",
     "admin.password=phase1-admin-password",
     "payment.webhook.secret=phase1-integration-test-webhook-secret",
-    "eval.hooks-enabled=false"
+    "eval.hooks-enabled=false",
+    "PORT=8123"
 })
 @AutoConfigureMockMvc
 class Phase1SecurityIntegrationTest extends Phase1IntegrationTestBase {
     @Autowired private MockMvc mockMvc;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private JwtService jwtService;
+    @Autowired private org.springframework.core.env.Environment environment;
+
+    @Test
+    void serverPortUsesPlatformPortWithLocalFallback() {
+        org.junit.jupiter.api.Assertions.assertEquals("8123", environment.getProperty("server.port"));
+    }
 
     @Test
     void flywayMigrationCreatesExpectedSchema() {

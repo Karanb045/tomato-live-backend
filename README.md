@@ -85,6 +85,32 @@ mvn test
 
 The integration suite uses Testcontainers with real MySQL 8 and Redis. Phase 4 coverage includes migrations and rider endpoint ownership, the READY outbox/stream path and abandoned-message reclaim, 100 concurrent accepts, 300 orders with 100 riders, late acceptance and reassignment, expiry/cancellation races, stale riders, and capacity release. Docker Desktop must be running for `mvn test`.
 
+The live PowerShell check defaults to local Compose and accepts `-BaseUrl` for an HTTP deployment, for example `.\scripts\verify-phase4-live.ps1 -BaseUrl https://your-app.up.railway.app`. For a non-local URL it does not run Docker commands or change deployment variables. The full remote flow signs a test webhook using `PAYMENT_WEBHOOK_SECRET` from the local ignored `.env` file; it does not print the value or remove the delivered test orders it creates. Database-only assertions (V4 schema and rider load counters) cannot be checked through the public API and are reported as FAIL/unverified.
+
+## Railway deployment
+
+The app listens on the `PORT` environment variable supplied by Railway; if it is absent (local development and Docker Compose), the app listens on port `8080`. Railway should route traffic to the injected port. No port value needs to be hardcoded in Railway.
+
+Set these environment variables on the **app service** in Railway:
+
+| Variable | Required | Notes |
+|---|---|---|
+| `SPRING_DATASOURCE_URL` | Yes | JDBC URL for the Railway MySQL service, including database name and required connection parameters |
+| `SPRING_DATASOURCE_USERNAME` | Yes | MySQL application user |
+| `SPRING_DATASOURCE_PASSWORD` | Yes | MySQL application user's password |
+| `SPRING_DATA_REDIS_HOST` | Yes | Railway Redis hostname |
+| `SPRING_DATA_REDIS_PORT` | Yes | Railway Redis port |
+| `SPRING_DATA_REDIS_PASSWORD` | If Redis requires authentication | Standard Spring Boot Redis property binding; omit it for an unauthenticated Redis service |
+| `JWT_SECRET` | Yes | At least 32 bytes |
+| `ADMIN_PASSWORD` | Yes | Seeded admin password |
+| `PAYMENT_WEBHOOK_SECRET` | Yes | Webhook signing secret |
+| `ADMIN_USERNAME` | No | Defaults to `admin` |
+| `EVAL_HOOKS_ENABLED` | No | Defaults to `false`; leave unset or set to `false` in production |
+| `JWT_EXPIRY_MINUTES` | No | Defaults to `1440` |
+| `PORT` | Railway-provided | The app binds to this value; do not set a fixed port in production |
+
+Use Railway's MySQL and Redis service variables to populate the app-facing variables above. `MYSQL_PASSWORD` and `MYSQL_ROOT_PASSWORD` are consumed by this repository's Docker Compose MySQL service only; Railway's app connects using `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and `SPRING_DATASOURCE_PASSWORD`. The application does not require the MySQL root password.
+
 ## Configuration and security
 
 - Normal-profile startup requires non-blank `JWT_SECRET` (at least 32 bytes), `ADMIN_PASSWORD`, `PAYMENT_WEBHOOK_SECRET`, and `SPRING_DATASOURCE_PASSWORD`; Compose supplies `SPRING_DATASOURCE_PASSWORD` from `MYSQL_PASSWORD`. The application refuses to start if the JWT secret, admin password, or payment webhook secret is missing. Docker Compose requires `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `JWT_SECRET`, `ADMIN_PASSWORD`, and `PAYMENT_WEBHOOK_SECRET`.
