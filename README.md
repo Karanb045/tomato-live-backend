@@ -85,7 +85,7 @@ mvn test
 
 The integration suite uses Testcontainers with real MySQL 8 and Redis. Phase 4 coverage includes migrations and rider endpoint ownership, the READY outbox/stream path and abandoned-message reclaim, 100 concurrent accepts, 300 orders with 100 riders, late acceptance and reassignment, expiry/cancellation races, stale riders, and capacity release. Docker Desktop must be running for `mvn test`.
 
-The live PowerShell check defaults to local Compose and accepts `-BaseUrl` for an HTTP deployment, for example `.\scripts\verify-phase4-live.ps1 -BaseUrl https://your-app.up.railway.app`. For a non-local URL it does not run Docker commands or change deployment variables. The full remote flow signs a test webhook using `PAYMENT_WEBHOOK_SECRET` from the local ignored `.env` file; it does not print the value or remove the delivered test orders it creates. Database-only assertions (V4 schema and rider load counters) cannot be checked through the public API and are reported as FAIL/unverified.
+The live PowerShell check defaults to local Compose and accepts `-BaseUrl` for an HTTP deployment, for example `.\scripts\verify-phase4-live.ps1 -BaseUrl https://your-app.up.railway.app`. For a non-local URL it does not run Docker commands or change deployment variables. The full remote flow signs a test webhook using `PAYMENT_WEBHOOK_SECRET` from the local ignored `.env` file; it does not print the value or remove the delivered test orders it creates. The V4 migration and rider-load database assertions are reported as `SKIPPED (needs database access)` remotely; they remain hard checks in local mode. The script prints passed/failed/skipped counts and exits `0` when no check failed, or `1` when any check fails.
 
 ## Railway deployment
 
