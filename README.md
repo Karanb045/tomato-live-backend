@@ -66,6 +66,25 @@ Eval is **off by default**; a request to `/api/eval/actors` returns HTTP 404 wit
 
 `mvn test` runs the unit and Testcontainers integration tests against fresh real MySQL 8 and Redis containers. A functioning Docker engine is required. `docker compose down` stops the app and dependencies while preserving the database volume.
 
+## Phase 4: rider locations and dispatch
+
+`POST /api/riders/{id}/location` accepts `{"lat","lng"}` and is restricted to that rider's JWT. Each ping writes the rider's coordinates to Redis GEO (`riders:geo`) and its timestamp to `riders:last_seen`; it does not write to MySQL. Dispatch treats a rider as online only while its last ping is less than 60 seconds old, and a scheduled cleanup removes stale entries from both Redis indexes.
+
+`GET /api/riders/{id}/offers` returns only that rider's unexpired pending offers as `{"offers":[{"offer_id","order_id"}]}`. `POST /api/riders/{id}/offers/{offerId}/accept` is also restricted to the matching rider. Offers expire after 30 seconds; a late accept returns `409` with `OFFER_EXPIRED`.
+
+The restaurant's `READY` transition inserts a dispatch outbox row in the same MySQL transaction as the status change. A publisher sends outbox records to the Redis Stream `dispatch:ready`; a consumer group worker creates offers asynchronously and acknowledges records only after successful processing. Abandoned messages are reclaimed, and duplicate delivery is safe. MySQL remains authoritative for assignment and capacity: dispatch locks order, offer, then rider; the order lock and unique live-offer index prevent duplicate assignment, while the rider capacity check and transactional reservation prevent over-capacity. Acceptance moves reserved load to current load. Candidate search checks all nearby online riders, so full/previously tried nearby riders do not hide free riders. When no rider is available, retries use backoff; if all online riders have been offered in the current round, the next round starts after 60 seconds.
+
+Cancellation releases either reserved or current rider load and cancels the offer. Delivery releases current load. Expiry releases reserved load and queues the order again. These changes are transactional and protected by the same order → offer → rider lock order. V4 adds dispatch retry/round state and indexes; V1–V3 remain unchanged.
+
+To apply V4 and run the Phase 4 integration tests:
+
+```powershell
+docker compose up --build -d
+mvn test
+```
+
+The integration suite uses Testcontainers with real MySQL 8 and Redis. Phase 4 coverage includes migrations and rider endpoint ownership, the READY outbox/stream path and abandoned-message reclaim, 100 concurrent accepts, 300 orders with 100 riders, late acceptance and reassignment, expiry/cancellation races, stale riders, and capacity release. Docker Desktop must be running for `mvn test`.
+
 ## Configuration and security
 
 - Normal-profile startup requires non-blank `JWT_SECRET` (at least 32 bytes), `ADMIN_PASSWORD`, `PAYMENT_WEBHOOK_SECRET`, and `SPRING_DATASOURCE_PASSWORD`; Compose supplies `SPRING_DATASOURCE_PASSWORD` from `MYSQL_PASSWORD`. The application refuses to start if the JWT secret, admin password, or payment webhook secret is missing. Docker Compose requires `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `JWT_SECRET`, `ADMIN_PASSWORD`, and `PAYMENT_WEBHOOK_SECRET`.

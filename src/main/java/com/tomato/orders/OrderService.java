@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomato.auth.AuthPrincipal;
 import com.tomato.common.ApiException;
 import com.tomato.common.ErrorCode;
+import com.tomato.dispatch.DispatchService;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
@@ -29,12 +30,15 @@ public class OrderService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactions;
+    private final DispatchService dispatchService;
 
     public OrderService(JdbcTemplate jdbc, ObjectMapper objectMapper,
-                        PlatformTransactionManager transactionManager) {
+                        PlatformTransactionManager transactionManager,
+                        DispatchService dispatchService) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.transactions = new TransactionTemplate(transactionManager);
+        this.dispatchService = dispatchService;
     }
 
     public OrderResponse create(AuthPrincipal principal, String idempotencyKey, CreateOrderRequest request) {
@@ -110,9 +114,22 @@ public class OrderService {
                     "Order cannot be accepted until payment is PAID");
             }
 
+            if (target == OrderStatus.CANCELLED || target == OrderStatus.DELIVERED) {
+                dispatchService.releaseForTerminalOrder(orderId, order.riderId(), target);
+            }
             jdbc.update(
                 "UPDATE orders SET status = ?, updated_at = CURRENT_TIMESTAMP(6) WHERE id = ?",
                 target.name(), orderId.toString());
+            if (target == OrderStatus.READY) {
+                jdbc.update(
+                    "UPDATE orders SET dispatch_retry_at = SYSDATE(6), dispatch_round = 1, " +
+                        "dispatch_failures = 0 WHERE id = ?",
+                    orderId.toString());
+                jdbc.update(
+                    "INSERT INTO dispatch_outbox(id, order_id, payload) " +
+                        "VALUES (?, ?, JSON_OBJECT('order_id', ?))",
+                    UUID.randomUUID().toString(), orderId.toString(), orderId.toString());
+            }
             if (target == OrderStatus.CANCELLED && "PAID".equals(order.paymentStatus())) {
                 jdbc.update(
                     "UPDATE payment_event SET outcome = 'REFUND_REQUIRED' " +

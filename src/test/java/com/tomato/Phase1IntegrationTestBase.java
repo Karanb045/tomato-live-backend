@@ -28,5 +28,6 @@ public abstract class Phase1IntegrationTestBase {
         registry.add("spring.datasource.password", MYSQL::getPassword);
         registry.add("spring.data.redis.host", REDIS::getHost);
         registry.add("spring.data.redis.port", () -> REDIS.getMappedPort(6379));
+        registry.add("dispatch.jobs.enabled", () -> "false");
     }
 }

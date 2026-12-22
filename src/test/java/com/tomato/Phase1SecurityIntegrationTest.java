@@ -84,19 +84,28 @@ class Phase1SecurityIntegrationTest extends Phase1IntegrationTestBase {
             .andExpect(jsonPath("$.error.details").isMap())
             .andExpect(jsonPath("$.error.request_id").value("missing-token-test"));
 
-        mockMvc.perform(get("/api/admin/health").header("Authorization", "Bearer not-a-valid-token"))
+        mockMvc.perform(get("/api/admin/health")
+                .header("Authorization", "Bearer not-a-valid-token")
+                .header("X-Request-ID", "invalid-token-test"))
             .andExpect(status().isUnauthorized())
             .andExpect(jsonPath("$.error.code").value("UNAUTHORIZED"))
-            .andExpect(jsonPath("$.error.request_id").isNotEmpty());
+            .andExpect(jsonPath("$.error.message").value("Authentication required"))
+            .andExpect(jsonPath("$.error.details").isMap())
+            .andExpect(jsonPath("$.error.request_id").value("invalid-token-test"));
     }
 
     @Test
     void authenticatedUserWithWrongRoleIsForbidden() throws Exception {
         String customerToken = jwtService.createToken(UUID.randomUUID(), "CUSTOMER");
 
-        mockMvc.perform(get("/api/admin/health").header("Authorization", "Bearer " + customerToken))
+        mockMvc.perform(get("/api/admin/health")
+                .header("Authorization", "Bearer " + customerToken)
+                .header("X-Request-ID", "wrong-role-test"))
             .andExpect(status().isForbidden())
-            .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+            .andExpect(jsonPath("$.error.code").value("FORBIDDEN"))
+            .andExpect(jsonPath("$.error.message").value("Forbidden"))
+            .andExpect(jsonPath("$.error.details").isMap())
+            .andExpect(jsonPath("$.error.request_id").value("wrong-role-test"));
     }
 
     @Test
