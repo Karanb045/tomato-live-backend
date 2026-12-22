@@ -132,6 +132,22 @@ class DispatchIntegrationTest extends Phase1IntegrationTestBase {
     }
 
     @Test
+    void sweptRetryCanBeDispatchedFromItsOutboxMessage() {
+        locations.recordLocation(rider.id(), RESTAURANT_LAT, RESTAURANT_LNG);
+        UUID orderId = insertOrder("READY");
+
+        dispatch.sweepReadyOrders();
+        assertEquals(1, jdbc.queryForObject(
+            "SELECT COUNT(*) FROM dispatch_outbox WHERE order_id = ?", Integer.class, orderId.toString()));
+        dispatch.dispatchReadyOrder(orderId);
+
+        assertEquals(1, offerCount(orderId));
+        assertNull(jdbc.queryForObject(
+            "SELECT dispatch_retry_at FROM orders WHERE id = ?", java.sql.Timestamp.class,
+            orderId.toString()));
+    }
+
+    @Test
     void oneHundredParallelAcceptsAssignOneRiderAndReturnNoServerErrors() throws Exception {
         Actor otherRider = seedActor("RIDER", 2);
         locations.recordLocation(rider.id(), RESTAURANT_LAT, RESTAURANT_LNG);

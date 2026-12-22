@@ -116,8 +116,7 @@ public class DispatchService {
                 (rs, rowNum) -> UUID.fromString(rs.getString("id")));
             for (UUID orderId : dueOrders) {
                 jdbc.update(
-                    "UPDATE orders SET dispatch_retry_at = " +
-                        "DATE_ADD(SYSDATE(6), INTERVAL 5 SECOND) WHERE id = ?",
+                    "UPDATE orders SET dispatch_retry_at = SYSDATE(6) WHERE id = ?",
                     orderId.toString());
                 insertOutbox(orderId);
             }

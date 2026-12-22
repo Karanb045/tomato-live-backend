@@ -72,7 +72,7 @@ Eval is **off by default**; a request to `/api/eval/actors` returns HTTP 404 wit
 
 `GET /api/riders/{id}/offers` returns only that rider's unexpired pending offers as `{"offers":[{"offer_id","order_id"}]}`. `POST /api/riders/{id}/offers/{offerId}/accept` is also restricted to the matching rider. Offers expire after 30 seconds; a late accept returns `409` with `OFFER_EXPIRED`.
 
-The restaurant's `READY` transition inserts a dispatch outbox row in the same MySQL transaction as the status change. A publisher sends outbox records to the Redis Stream `dispatch:ready`; a consumer group worker creates offers asynchronously and acknowledges records only after successful processing. Abandoned messages are reclaimed, and duplicate delivery is safe. MySQL remains authoritative for assignment and capacity: dispatch locks order, offer, then rider; the order lock and unique live-offer index prevent duplicate assignment, while the rider capacity check and transactional reservation prevent over-capacity. Acceptance moves reserved load to current load. Candidate search checks all nearby online riders, so full/previously tried nearby riders do not hide free riders. When no rider is available, retries use backoff; if all online riders have been offered in the current round, the next round starts after 60 seconds.
+The restaurant's `READY` transition inserts a dispatch outbox row in the same MySQL transaction as the status change. A publisher sends outbox records to the Redis Stream `dispatch:ready`; a consumer group worker creates offers asynchronously and acknowledges records only after successful processing. Abandoned messages are reclaimed, and duplicate delivery is safe. MySQL remains authoritative for assignment and capacity: dispatch locks order, offer, then rider; the order lock and unique live-offer index prevent duplicate assignment, while the rider capacity check and transactional reservation prevent over-capacity. Acceptance moves reserved load to current load. Candidate search checks all nearby online riders, so full/previously tried nearby riders do not hide free riders. The 5-second retry sweeper enqueues due work without postponing its retry timestamp; a failed dispatch attempt schedules the next backoff. If all online riders have been offered in the current round, the next round starts after 60 seconds.
 
 Cancellation releases either reserved or current rider load and cancels the offer. Delivery releases current load. Expiry releases reserved load and queues the order again. These changes are transactional and protected by the same order → offer → rider lock order. V4 adds dispatch retry/round state and indexes; V1–V3 remain unchanged.
 
@@ -86,6 +86,35 @@ mvn test
 The integration suite uses Testcontainers with real MySQL 8 and Redis. Phase 4 coverage includes migrations and rider endpoint ownership, the READY outbox/stream path and abandoned-message reclaim, 100 concurrent accepts, 300 orders with 100 riders, late acceptance and reassignment, expiry/cancellation races, stale riders, and capacity release. Docker Desktop must be running for `mvn test`.
 
 The live PowerShell check defaults to local Compose and accepts `-BaseUrl` for an HTTP deployment, for example `.\scripts\verify-phase4-live.ps1 -BaseUrl https://your-app.up.railway.app`. For a non-local URL it does not run Docker commands or change deployment variables. The full remote flow signs a test webhook using `PAYMENT_WEBHOOK_SECRET` from the local ignored `.env` file; it does not print the value or remove the delivered test orders it creates. The V4 migration and rider-load database assertions are reported as `SKIPPED (needs database access)` remotely; they remain hard checks in local mode. The script prints passed/failed/skipped counts and exits `0` when no check failed, or `1` when any check fails.
+
+## Phase 5: dispatch race tests and simulator
+
+`DispatchIntegrationTest` covers 100 concurrent accepts of one offer (one winner), 300 READY orders across 100 capacity-4 riders, late acceptance and reassignment, and accept races with both offer expiry and order cancellation. These tests use Testcontainers with MySQL 8 and Redis and run with `mvn test`.
+
+The HTTP simulator creates its own eval riders, restaurants, and customers, then creates and readies 300 paid orders over 120 seconds by default. Its 100 riders send a moving location ping every five seconds, poll for offers, and accept them. It reports double assignments, observed capacity violations, READY orders left unassigned while any rider capacity remains free, and average/p95 time from READY to acceptance. Any API/order error or rule violation produces a non-zero exit code.
+
+Set `EVAL_HOOKS_ENABLED=true` for the target application and provide the deployment's `PAYMENT_WEBHOOK_SECRET` as an environment variable or in the ignored repository-root `.env` file. Eval actor creation is intentionally disabled by default; enable it only for the duration of a controlled run. Start local services with eval enabled and run the simulator from PowerShell:
+
+```powershell
+$env:EVAL_HOOKS_ENABLED = "true"
+docker compose up -d --force-recreate app
+python .\scripts\simulate_phase5.py --base-url http://localhost:8080
+```
+
+Disable the eval actor endpoint again after the run:
+
+```powershell
+$env:EVAL_HOOKS_ENABLED = "false"
+docker compose up -d --force-recreate app
+```
+
+For Railway, pass the app's public base URL:
+
+```powershell
+python .\scripts\simulate_phase5.py --base-url https://your-app.up.railway.app
+```
+
+Optional arguments `--orders`, `--riders`, `--duration-seconds`, `--rider-capacity`, and `--drain-timeout-seconds` tune the workload; the required run defaults are 300 orders, 100 riders, and 120 seconds.
 
 ## Railway deployment
 
