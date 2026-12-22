@@ -204,6 +204,7 @@ public class DispatchService {
             return false;
         }
 
+        boolean capacityBlocked = false;
         for (UUID riderId : candidates) {
             if (triedRiders.contains(riderId.toString())) {
                 continue;
@@ -220,9 +221,12 @@ public class DispatchService {
                 continue;
             }
             RiderCapacity rider = riders.getFirst();
-            if (!rider.online()
-                || rider.currentLoad() + rider.reservedLoad() >= rider.capacity()) {
+            if (!rider.online()) {
                 continue;
+            }
+            if (rider.currentLoad() + rider.reservedLoad() >= rider.capacity()) {
+                    capacityBlocked = true;
+                    continue;
             }
 
             int reserved = jdbc.update(
@@ -230,6 +234,7 @@ public class DispatchService {
                     "WHERE id = ? AND online = TRUE AND current_load + reserved_load < capacity",
                 riderId.toString());
             if (reserved != 1) {
+                    capacityBlocked = true;
                 continue;
             }
 
@@ -248,6 +253,9 @@ public class DispatchService {
             return true;
         }
 
+        if (capacityBlocked) {
+            insertCapacityWaitEvent(orderId, order.dispatchFailures());
+        }
         scheduleBackoff(orderId, order.dispatchFailures());
         return false;
     }
@@ -421,6 +429,13 @@ public class DispatchService {
         jdbc.update(
             "INSERT INTO dispatch_outbox(id, order_id, payload) VALUES (?, ?, JSON_OBJECT('order_id', ?))",
             UUID.randomUUID().toString(), orderId.toString(), orderId.toString());
+    }
+
+    private void insertCapacityWaitEvent(UUID orderId, int dispatchFailures) {
+        jdbc.update(
+            "INSERT INTO order_events(id, order_id, type, data) " +
+                "VALUES (?, ?, 'DISPATCH_CAPACITY_BLOCKED', JSON_OBJECT('dispatch_failures', ?))",
+            UUID.randomUUID().toString(), orderId.toString(), dispatchFailures);
     }
 
     private void insertOrderEvent(UUID orderId, String type, Map<String, Object> values) {

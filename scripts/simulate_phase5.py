@@ -108,6 +108,11 @@ def parse_args():
     parser.add_argument("--duration-seconds", type=int, default=120)
     parser.add_argument("--rider-capacity", type=int, default=4)
     parser.add_argument("--drain-timeout-seconds", type=int, default=90)
+    parser.add_argument(
+        "--complete-orders",
+        action="store_true",
+        help="Have riders pick up and deliver accepted orders, releasing capacity",
+    )
     return parser.parse_args()
 
 
@@ -145,9 +150,10 @@ def main():
     ready_at = {}
     accepted = []
     pending_by_rider = {rider["id"]: {} for rider in riders}
+    active_load_by_rider = {rider["id"]: 0 for rider in riders}
     errors = []
     error_count = 0
-    max_observed_load = {rider["id"]: 0 for rider in riders}
+    peak_observed_load = {rider["id"]: 0 for rider in riders}
 
     def record_error(message):
         nonlocal error_count
@@ -157,15 +163,10 @@ def main():
                 errors.append(message)
 
     def observe_capacity():
-        rider_by_id = {rider["id"]: rider for rider in riders}
-        accepted_load = {}
-        for assignment in accepted:
-            accepted_load[assignment["rider_id"]] = (
-                accepted_load.get(assignment["rider_id"], 0) + 1
-            )
-        for rider_id, rider in rider_by_id.items():
-            observed = accepted_load.get(rider_id, 0) + len(pending_by_rider[rider_id])
-            max_observed_load[rider_id] = max(max_observed_load[rider_id], observed)
+        for rider in riders:
+            rider_id = rider["id"]
+            observed = active_load_by_rider[rider_id] + len(pending_by_rider[rider_id])
+            peak_observed_load[rider_id] = max(peak_observed_load[rider_id], observed)
 
     def rider_loop(index, rider):
         next_ping = 0.0
@@ -215,7 +216,26 @@ def main():
                                 "assigned_at": assigned_at,
                             })
                             pending_by_rider[rider["id"]].pop(offer["offer_id"], None)
+                            active_load_by_rider[rider["id"]] += 1
                             observe_capacity()
+                        if args.complete_orders:
+                            api_request(
+                                base_url,
+                                "POST",
+                                f"/api/orders/{offer['order_id']}/status",
+                                token=rider["token"],
+                                body={"status": "PICKED_UP"},
+                            )
+                            api_request(
+                                base_url,
+                                "POST",
+                                f"/api/orders/{offer['order_id']}/status",
+                                token=rider["token"],
+                                body={"status": "DELIVERED"},
+                            )
+                            with lock:
+                                active_load_by_rider[rider["id"]] -= 1
+                                observe_capacity()
                 consecutive_errors = 0
             except Exception as error:  # Keep the remaining riders active on transient failures.
                 record_error(f"Rider {index}: {error}")
@@ -267,7 +287,6 @@ def main():
         return order["id"]
 
     order_ids = []
-    order_errors = []
     started_at = time.monotonic()
     interval = args.duration_seconds / args.orders
     with concurrent.futures.ThreadPoolExecutor(max_workers=50) as executor:
@@ -283,7 +302,6 @@ def main():
             try:
                 order_ids.append(future.result())
             except Exception as error:
-                order_errors.append(f"Order {index}: {error}")
                 record_error(f"Order {index}: {error}")
 
     deadline = time.monotonic() + args.drain_timeout_seconds
@@ -291,7 +309,10 @@ def main():
     while time.monotonic() < deadline:
         with lock:
             assigned_ids = {assignment["order_id"] for assignment in accepted}
-        if expected_ready.issubset(assigned_ids):
+            all_riders_free = not any(active_load_by_rider.values())
+        if expected_ready.issubset(assigned_ids) and (
+            not args.complete_orders or all_riders_free
+        ):
             break
         time.sleep(1)
     stop.set()
@@ -301,19 +322,16 @@ def main():
     with lock:
         assignments = list(accepted)
         pending = {key: dict(value) for key, value in pending_by_rider.items()}
-        observed_loads = dict(max_observed_load)
+        observed_loads = dict(peak_observed_load)
+        current_loads = dict(active_load_by_rider)
     simulation_assignments = [
         assignment for assignment in assignments
         if assignment["order_id"] in expected_ready
     ]
     other_assignments = len(assignments) - len(simulation_assignments)
     counts_by_order = {}
-    counts_by_rider = {}
     for assignment in assignments:
         counts_by_order.setdefault(assignment["order_id"], []).append(assignment["rider_id"])
-        counts_by_rider[assignment["rider_id"]] = (
-            counts_by_rider.get(assignment["rider_id"], 0) + 1
-        )
 
     double_assignments = {
         order_id: assigned_riders
@@ -324,7 +342,7 @@ def main():
     for rider_id, outstanding in pending.items():
         observed_loads[rider_id] = max(
             observed_loads.get(rider_id, 0),
-            counts_by_rider.get(rider_id, 0) + len(outstanding),
+            current_loads[rider_id] + len(outstanding),
         )
     over_capacity = {
         rider_id: load
@@ -339,7 +357,7 @@ def main():
         max(
             0,
             actual_capacities[rider_id]
-            - counts_by_rider.get(rider_id, 0)
+            - current_loads[rider_id]
             - len(pending.get(rider_id, {})),
         )
         for rider_id in actual_capacities
@@ -354,12 +372,15 @@ def main():
     p95_seconds = (
         durations[max(0, math.ceil(len(durations) * 0.95) - 1)] if durations else None
     )
-    violations = bool(double_assignments or over_capacity or stuck_while_free or error_count)
+    violations = bool(
+        double_assignments or over_capacity or unassigned or error_count
+    )
 
     print("Phase 5 dispatch simulation")
     print(f"Base URL: {base_url}")
     print(f"Orders ready: {len(expected_ready)} / {args.orders}")
     print(f"Order submission window: {submission_finished_at - started_at:.1f}s")
+    print(f"Orders completed by riders: {args.complete_orders}")
     print(f"Accepted simulation assignments: {len(simulation_assignments)}")
     print(f"Other existing orders assigned to simulation riders: {other_assignments}")
     print(f"Double assignments: {len(double_assignments)}")

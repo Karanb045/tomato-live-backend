@@ -72,7 +72,7 @@ Eval is **off by default**; a request to `/api/eval/actors` returns HTTP 404 wit
 
 `GET /api/riders/{id}/offers` returns only that rider's unexpired pending offers as `{"offers":[{"offer_id","order_id"}]}`. `POST /api/riders/{id}/offers/{offerId}/accept` is also restricted to the matching rider. Offers expire after 30 seconds; a late accept returns `409` with `OFFER_EXPIRED`.
 
-The restaurant's `READY` transition inserts a dispatch outbox row in the same MySQL transaction as the status change. A publisher sends outbox records to the Redis Stream `dispatch:ready`; a consumer group worker creates offers asynchronously and acknowledges records only after successful processing. Abandoned messages are reclaimed, and duplicate delivery is safe. MySQL remains authoritative for assignment and capacity: dispatch locks order, offer, then rider; the order lock and unique live-offer index prevent duplicate assignment, while the rider capacity check and transactional reservation prevent over-capacity. Acceptance moves reserved load to current load. Candidate search checks all nearby online riders, so full/previously tried nearby riders do not hide free riders. The 5-second retry sweeper enqueues due work without postponing its retry timestamp; a failed dispatch attempt schedules the next backoff. If all online riders have been offered in the current round, the next round starts after 60 seconds.
+The restaurant's `READY` transition inserts a dispatch outbox row in the same MySQL transaction as the status change. A publisher sends outbox records to the Redis Stream `dispatch:ready`; a consumer group worker creates offers asynchronously and acknowledges records only after successful processing. Abandoned messages are reclaimed, and duplicate delivery is safe. Dispatch timing evidence is available from the `READY` status event, outbox `created_at`/`published_at`, `RIDER_OFFERED`, and `RIDER_ASSIGNED` events. Structured `dispatch_stage` logs correlate stream publication and worker pickup by order, outbox, and stream IDs. `DISPATCH_CAPACITY_BLOCKED` order events record retries where online candidate riders had no free capacity; pair these with the next `RIDER_OFFERED` event to measure capacity wait. MySQL remains authoritative for assignment and capacity: dispatch locks order, offer, then rider; the order lock and unique live-offer index prevent duplicate assignment, while the rider capacity check and transactional reservation prevent over-capacity. Acceptance moves reserved load to current load. Candidate search checks all nearby online riders, so full/previously tried nearby riders do not hide free riders. The 5-second retry sweeper enqueues due work without postponing its retry timestamp; a failed dispatch attempt schedules the next backoff. If all online riders have been offered in the current round, the next round starts after 60 seconds.
 
 Cancellation releases either reserved or current rider load and cancels the offer. Delivery releases current load. Expiry releases reserved load and queues the order again. These changes are transactional and protected by the same order → offer → rider lock order. V4 adds dispatch retry/round state and indexes; V1–V3 remain unchanged.
 
@@ -91,14 +91,14 @@ The live PowerShell check defaults to local Compose and accepts `-BaseUrl` for a
 
 `DispatchIntegrationTest` covers 100 concurrent accepts of one offer (one winner), 300 READY orders across 100 capacity-4 riders, late acceptance and reassignment, and accept races with both offer expiry and order cancellation. These tests use Testcontainers with MySQL 8 and Redis and run with `mvn test`.
 
-The HTTP simulator creates its own eval riders, restaurants, and customers, then creates and readies 300 paid orders over 120 seconds by default. Its 100 riders send a moving location ping every five seconds, poll for offers, and accept them. It reports double assignments, observed capacity violations, READY orders left unassigned while any rider capacity remains free, and average/p95 time from READY to acceptance. Any API/order error or rule violation produces a non-zero exit code.
+The HTTP simulator creates its own eval riders, restaurants, and customers, then creates and readies 300 paid orders over 120 seconds by default. Its 100 riders send a moving location ping every five seconds and poll for offers. Riders accept offers, and with `--complete-orders` they also mark orders `PICKED_UP` and `DELIVERED`, releasing capacity for waiting orders. It reports double assignments, observed peak capacity violations, READY orders left unassigned while any rider capacity remains free, and average/p95 time from READY to acceptance. Any API/order error, unassigned order after draining, or capacity violation produces a non-zero exit code.
 
 Set `EVAL_HOOKS_ENABLED=true` for the target application and provide the deployment's `PAYMENT_WEBHOOK_SECRET` as an environment variable or in the ignored repository-root `.env` file. Eval actor creation is intentionally disabled by default; enable it only for the duration of a controlled run. Start local services with eval enabled and run the simulator from PowerShell:
 
 ```powershell
 $env:EVAL_HOOKS_ENABLED = "true"
 docker compose up -d --force-recreate app
-python .\scripts\simulate_phase5.py --base-url http://localhost:8080
+python .\scripts\simulate_phase5.py --base-url http://localhost:8080 --rider-capacity 2 --complete-orders
 ```
 
 Disable the eval actor endpoint again after the run:
@@ -111,7 +111,7 @@ docker compose up -d --force-recreate app
 For Railway, pass the app's public base URL:
 
 ```powershell
-python .\scripts\simulate_phase5.py --base-url https://your-app.up.railway.app
+python .\scripts\simulate_phase5.py --base-url https://your-app.up.railway.app --rider-capacity 2 --complete-orders
 ```
 
 Optional arguments `--orders`, `--riders`, `--duration-seconds`, `--rider-capacity`, and `--drain-timeout-seconds` tune the workload; the required run defaults are 300 orders, 100 riders, and 120 seconds.

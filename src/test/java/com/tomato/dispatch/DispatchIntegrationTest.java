@@ -427,6 +427,30 @@ class DispatchIntegrationTest extends Phase1IntegrationTestBase {
     }
 
     @Test
+    void recordsCapacityBlockedAttemptsBeforeOfferCreation() {
+        locations.recordLocation(rider.id(), RESTAURANT_LAT, RESTAURANT_LNG);
+        jdbc.update("UPDATE rider SET current_load = capacity WHERE id = ?", rider.id().toString());
+        UUID orderId = insertOrder("READY");
+
+        dispatch.dispatchReadyOrder(orderId);
+
+        assertEquals(1, jdbc.queryForObject(
+            "SELECT COUNT(*) FROM order_events WHERE order_id = ? " +
+                "AND type = 'DISPATCH_CAPACITY_BLOCKED'",
+            Integer.class, orderId.toString()));
+        assertEquals(0, offerCount(orderId));
+
+        jdbc.update("UPDATE rider SET current_load = 0 WHERE id = ?", rider.id().toString());
+        jdbc.update("UPDATE orders SET dispatch_retry_at = SYSDATE(6) WHERE id = ?", orderId.toString());
+        dispatch.dispatchReadyOrder(orderId);
+
+        assertEquals(1, offerCount(orderId));
+        assertEquals(1, jdbc.queryForObject(
+            "SELECT COUNT(*) FROM order_events WHERE order_id = ? AND type = 'RIDER_OFFERED'",
+            Integer.class, orderId.toString()));
+    }
+
+    @Test
     void cancellationAndDeliveryReleaseReservedAndCurrentLoadExactlyOnce() {
         locations.recordLocation(rider.id(), RESTAURANT_LAT, RESTAURANT_LNG);
 

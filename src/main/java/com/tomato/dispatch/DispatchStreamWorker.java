@@ -1,6 +1,7 @@
 package com.tomato.dispatch;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -71,9 +72,11 @@ public class DispatchStreamWorker {
         int published = 0;
         for (OutboxMessage message : messages) {
             try {
-                streams.add(STREAM_KEY, Map.of(
+                var streamId = streams.add(STREAM_KEY, Map.of(
                     "outbox_id", message.id(),
                     "order_id", message.orderId()));
+                log.info("dispatch_stage=stream_published order_id={} outbox_id={} stream_id={}",
+                    message.orderId(), message.id(), streamId);
                 jdbc.update(
                     "UPDATE dispatch_outbox SET published_at = SYSDATE(6) " +
                         "WHERE id = ? AND published_at IS NULL",
@@ -137,6 +140,9 @@ public class DispatchStreamWorker {
             }
 
             try {
+                log.info(
+                    "dispatch_stage=worker_picked_up order_id={} outbox_id={} stream_id={} picked_up_at={}",
+                    orderId, record.getValue().get("outbox_id"), record.getId(), Instant.now());
                 dispatch.dispatchReadyOrder(orderId);
                 streams.acknowledge(STREAM_KEY, CONSUMER_GROUP, record.getId());
             } catch (RuntimeException ex) {
