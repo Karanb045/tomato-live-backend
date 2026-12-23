@@ -136,6 +136,7 @@ Configure tracking with `TRACKING_SPEED_KMH`, `TRACKING_PREPARATION_SECONDS`, an
 
 - `mvn clean test`: 50 tests passed, 0 failures, 0 errors, 0 skipped. The Testcontainers integration tests used real MySQL 8 and Redis.
 - Run the end-to-end tracking check locally with Docker Compose using `.\scripts\verify-phase6-live.ps1`. It temporarily enables eval actors, verifies the open SSE stream and auth behavior, then recreates the app with eval hooks disabled and confirms the endpoint returns `404 EVAL_DISABLED`. It does not remove the MySQL volume.
+- For a controlled remote check, pass `-BaseUrl https://your-app.example`. Remote mode never changes deployment configuration, skips Docker and container-log checks, and requires eval actors to already be enabled. It measures event delivery against a 5-second no-buffering threshold and keeps the SSE connection open for a 60-second quiet period to observe heartbeats. If remote eval hooks are disabled, actor-dependent checks are reported as skipped.
 
 ## Railway deployment
 

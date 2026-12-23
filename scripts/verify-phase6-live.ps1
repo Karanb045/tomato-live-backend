@@ -9,17 +9,19 @@ Set-Location $repoRoot
 $baseUrl = $BaseUrl.TrimEnd("/")
 $baseUri = $null
 if (-not [Uri]::TryCreate($baseUrl, [UriKind]::Absolute, [ref]$baseUri) -or
-    $baseUri.Scheme -notin @("http", "https") -or -not $baseUri.IsLoopback) {
-    throw "BaseUrl must be a loopback HTTP or HTTPS URL; this verification only runs against local Compose"
+    $baseUri.Scheme -notin @("http", "https")) {
+    throw "BaseUrl must be an absolute HTTP or HTTPS URL"
 }
+$remoteMode = -not $baseUri.IsLoopback
 
 $script:checks = [ordered]@{
-    "Compose app, MySQL and Redis health" = "PENDING"
+    "Application, MySQL and Redis health" = "PENDING"
     "Snapshot sent immediately on SSE connect" = "PENDING"
     "Payment, ACCEPTED and READY flow/status events" = "PENDING"
     "Dispatch assignment emits location and ETA" = "PENDING"
     "Rider pings change ETA" = "PENDING"
-    "SSE heartbeat observed" = "PENDING"
+    "SSE events arrive without buffering" = "PENDING"
+    "SSE stays open for 60 seconds with heartbeats" = "PENDING"
     "Different customer receives standard 403" = "PENDING"
     "Missing token receives standard 401" = "PENDING"
     "JWTs absent from app logs" = "PENDING"
@@ -36,6 +38,8 @@ $script:sseEventName = "message"
 $script:sseDataLines = [System.Collections.Generic.List[string]]::new()
 $script:failure = $null
 $script:disableFailure = $null
+$script:remoteEvalUnavailable = $false
+$script:maxEventDelaySeconds = 0.0
 
 function Set-Pass {
     param([string]$Name, [string]$Details = "")
@@ -47,6 +51,43 @@ function Set-Fail {
     param([string]$Name, [string]$Details)
     $script:checks[$Name] = "FAIL"
     $script:checkDetails[$Name] = $Details
+}
+
+function Set-Skipped {
+    param([string]$Name, [string]$Details)
+    $script:checks[$Name] = "SKIPPED"
+    $script:checkDetails[$Name] = $Details
+}
+
+function Assert-EventArrivedPromptly {
+    param([System.Diagnostics.Stopwatch]$Timer, [string]$EventDescription)
+    $Timer.Stop()
+    $elapsedSeconds = $Timer.Elapsed.TotalSeconds
+    if ($elapsedSeconds -gt 5) {
+        throw "$EventDescription took $([Math]::Round($elapsedSeconds, 2)) seconds; possible SSE buffering"
+    }
+    if ($elapsedSeconds -gt $script:maxEventDelaySeconds) {
+        $script:maxEventDelaySeconds = $elapsedSeconds
+    }
+}
+
+function Read-LocalEnvValue {
+    param([string]$Name)
+    if (-not (Test-Path ".env")) {
+        return $null
+    }
+    foreach ($line in Get-Content ".env") {
+        if ($line -match ("^\s*" + [regex]::Escape($Name) + "\s*=\s*(.*?)\s*$")) {
+            $value = $Matches[1]
+            if ($value.Length -ge 2 -and
+                (($value.StartsWith('"') -and $value.EndsWith('"')) -or
+                 ($value.StartsWith("'") -and $value.EndsWith("'")))) {
+                $value = $value.Substring(1, $value.Length - 2)
+            }
+            return $value
+        }
+    }
+    return $null
 }
 
 function Invoke-Compose {
@@ -309,14 +350,30 @@ function New-SignedPayment {
 }
 
 try {
-    if (-not (Test-Path ".env")) {
-        throw "Repository .env is missing; create and configure it before running this local verification"
+    if ($remoteMode) {
+        Wait-ForHealth
+        Set-Pass "Application, MySQL and Redis health" "Remote /health reports database and Redis UP."
+    } else {
+        if (-not (Test-Path ".env")) {
+            throw "Repository .env is missing; create and configure it before running this local verification"
+        }
+        $env:EVAL_HOOKS_ENABLED = "true"
+        Invoke-Compose -ComposeArgs @("up", "-d", "mysql", "redis")
+        Invoke-Compose -ComposeArgs @("up", "--build", "-d", "--force-recreate", "app")
+        Wait-ForHealth
+        Set-Pass "Application, MySQL and Redis health" "Local Compose reports database and Redis UP."
     }
-    $env:EVAL_HOOKS_ENABLED = "true"
-    Invoke-Compose -ComposeArgs @("up", "-d", "mysql", "redis")
-    Invoke-Compose -ComposeArgs @("up", "--build", "-d", "--force-recreate", "app")
-    Wait-ForHealth
-    Set-Pass "Compose app, MySQL and Redis health" "Local Compose reports database and Redis UP."
+
+    $missingRequestId = "phase6-missing-token"
+    $missingResponse = Invoke-Api -Method "GET" `
+        -Path "/api/orders/00000000-0000-0000-0000-000000000001/track" `
+        -ExtraHeaders @{ "X-Request-ID" = $missingRequestId }
+    if ($missingResponse.StatusCode -ne 401) {
+        throw "Tracking without a token returned HTTP $($missingResponse.StatusCode), expected 401"
+    }
+    $missingBody = $missingResponse.Content | ConvertFrom-Json
+    Assert-StandardError -Response $missingBody -Code "UNAUTHORIZED" -RequestId $missingRequestId
+    Set-Pass "Missing token receives standard 401" "HTTP 401 with UNAUTHORIZED and request_id."
 
     $actorBody = @{
         riders = 1
@@ -325,8 +382,22 @@ try {
         near = @{lat = 12.97; lng = 77.59}
         rider_capacity = 2
     } | ConvertTo-Json -Depth 5 -Compress
-    $actors = Invoke-JsonApi -Method "POST" -Path "/api/eval/actors" `
-        -Body $actorBody -ExpectedStatus 200
+    $actorResult = Invoke-Api -Method "POST" -Path "/api/eval/actors" -Body $actorBody
+    if ($remoteMode -and $actorResult.StatusCode -eq 404) {
+        try {
+            $evalError = $actorResult.Content | ConvertFrom-Json
+            if ($evalError.error.code -eq "EVAL_DISABLED") {
+                $script:remoteEvalUnavailable = $true
+                throw "Remote eval hooks are disabled; actor-dependent checks cannot run"
+            }
+        } catch {
+            if ($script:remoteEvalUnavailable) { throw }
+        }
+    }
+    if ($actorResult.StatusCode -ne 200) {
+        throw "Eval actor endpoint returned HTTP $($actorResult.StatusCode)"
+    }
+    $actors = $actorResult.Content | ConvertFrom-Json
     if ($actors.riders.Count -ne 1 -or $actors.restaurants.Count -ne 1 -or
         $actors.customers.Count -ne 2) {
         throw "Eval endpoint returned unexpected actor counts"
@@ -352,16 +423,6 @@ try {
         -Body $orderBody -ExtraHeaders @{ "Idempotency-Key" = [guid]::NewGuid().ToString() } `
         -ExpectedStatus 201
 
-    $missingRequestId = "phase6-missing-token"
-    $missingResponse = Invoke-Api -Method "GET" -Path "/api/orders/$($order.id)/track" `
-        -ExtraHeaders @{ "X-Request-ID" = $missingRequestId }
-    if ($missingResponse.StatusCode -ne 401) {
-        throw "Tracking without a token returned HTTP $($missingResponse.StatusCode), expected 401"
-    }
-    $missingBody = $missingResponse.Content | ConvertFrom-Json
-    Assert-StandardError -Response $missingBody -Code "UNAUTHORIZED" -RequestId $missingRequestId
-    Set-Pass "Missing token receives standard 401" "HTTP 401 with UNAUTHORIZED and request_id."
-
     $wrongOwnerRequestId = "phase6-wrong-customer"
     $wrongOwner = Invoke-Api -Method "GET" -Path "/api/orders/$($order.id)/track" `
         -Token $otherCustomer.token -ExtraHeaders @{ "X-Request-ID" = $wrongOwnerRequestId }
@@ -372,18 +433,27 @@ try {
     Assert-StandardError -Response $wrongOwnerBody -Code "FORBIDDEN" -RequestId $wrongOwnerRequestId
     Set-Pass "Different customer receives standard 403" "HTTP 403 with FORBIDDEN and request_id."
 
+    $snapshotTimer = [System.Diagnostics.Stopwatch]::StartNew()
     Start-TrackingStream -OrderId $order.id -Token $customer.token
     $snapshot = Wait-SseEvent -Name "snapshot" -TimeoutSeconds 10
+    Assert-EventArrivedPromptly -Timer $snapshotTimer -EventDescription "Initial snapshot"
     if ($snapshot.Data.order_id -ne $order.id -or $snapshot.Data.status -ne "PLACED") {
         throw "Initial tracking snapshot did not contain this PLACED order"
     }
     Set-Pass "Snapshot sent immediately on SSE connect" "Received snapshot with status PLACED."
 
-    $secretOutput = & docker compose exec -T app sh -c 'printf "%s" "$PAYMENT_WEBHOOK_SECRET"'
-    if ($LASTEXITCODE -ne 0) {
-        throw "Could not obtain the configured webhook key for local signing"
+    if ($remoteMode) {
+        $webhookSecret = $env:PAYMENT_WEBHOOK_SECRET
+        if ([string]::IsNullOrWhiteSpace($webhookSecret)) {
+            $webhookSecret = Read-LocalEnvValue -Name "PAYMENT_WEBHOOK_SECRET"
+        }
+    } else {
+        $secretOutput = & docker compose exec -T app sh -c 'printf "%s" "$PAYMENT_WEBHOOK_SECRET"'
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not obtain the configured webhook key for local signing"
+        }
+        $webhookSecret = ($secretOutput -join "").Trim()
     }
-    $webhookSecret = ($secretOutput -join "").Trim()
     if ([string]::IsNullOrWhiteSpace($webhookSecret)) {
         throw "Configured webhook key is missing"
     }
@@ -396,28 +466,34 @@ try {
     }
 
     $acceptedBody = (@{status = "ACCEPTED"} | ConvertTo-Json -Compress)
+    $eventTimer = [System.Diagnostics.Stopwatch]::StartNew()
     $null = Invoke-JsonApi -Method "POST" -Path "/api/orders/$($order.id)/status" `
         -Token $restaurant.token -Body $acceptedBody -ExpectedStatus 200
     $acceptedEvent = Wait-SseEvent -Name "status" -TimeoutSeconds 10
+    Assert-EventArrivedPromptly -Timer $eventTimer -EventDescription "ACCEPTED status event"
     if ($acceptedEvent.Data.status -ne "ACCEPTED") {
         throw "Tracking status event was not ACCEPTED after payment"
     }
 
     $readyBody = (@{status = "READY"} | ConvertTo-Json -Compress)
+    $eventTimer = [System.Diagnostics.Stopwatch]::StartNew()
     $null = Invoke-JsonApi -Method "POST" -Path "/api/orders/$($order.id)/status" `
         -Token $restaurant.token -Body $readyBody -ExpectedStatus 200
     $readyEvent = Wait-SseEvent -Name "status" -TimeoutSeconds 10
+    Assert-EventArrivedPromptly -Timer $eventTimer -EventDescription "READY status event"
     if ($readyEvent.Data.status -ne "READY") {
         throw "Tracking status event was not READY"
     }
     Set-Pass "Payment, ACCEPTED and READY flow/status events" "Signed payment applied; ACCEPTED and READY events received."
 
     $offer = Wait-ForOffer -Rider $rider -OrderId $order.id
+    $eventTimer = [System.Diagnostics.Stopwatch]::StartNew()
     $null = Invoke-JsonApi -Method "POST" `
         -Path "/api/riders/$($rider.id)/offers/$($offer.offer_id)/accept" `
         -Token $rider.token -ExpectedStatus 200
     $assignedLocation = Wait-SseEvent -Name "location" -TimeoutSeconds 10
     $assignedEta = Wait-SseEvent -Name "eta" -TimeoutSeconds 10
+    Assert-EventArrivedPromptly -Timer $eventTimer -EventDescription "Dispatch location and ETA events"
     if ($assignedLocation.Data.order_id -ne $order.id -or
         $null -eq $assignedEta.Data.PSObject.Properties["eta_seconds"]) {
         throw "Dispatch assignment did not publish location and ETA for this order"
@@ -425,24 +501,32 @@ try {
     Set-Pass "Dispatch assignment emits location and ETA" "Rider accepted the offer; assignment location and ETA arrived."
 
     $pickedUpBody = (@{status = "PICKED_UP"} | ConvertTo-Json -Compress)
+    $eventTimer = [System.Diagnostics.Stopwatch]::StartNew()
     $null = Invoke-JsonApi -Method "POST" -Path "/api/orders/$($order.id)/status" `
         -Token $rider.token -Body $pickedUpBody -ExpectedStatus 200
     $pickedUpEvent = Wait-SseEvent -Name "status" -TimeoutSeconds 10
+    Assert-EventArrivedPromptly -Timer $eventTimer -EventDescription "PICKED_UP status event"
     if ($pickedUpEvent.Data.status -ne "PICKED_UP") {
         throw "Tracking status event was not PICKED_UP"
     }
 
+    $eventTimer = [System.Diagnostics.Stopwatch]::StartNew()
     Invoke-LocationPing -Rider $rider -Lat 12.9700 -Lng 77.5900
     $null = Wait-SseEvent -Name "location" -TimeoutSeconds 10
     $baselineEta = Wait-SseEvent -Name "eta" -TimeoutSeconds 10
+    Assert-EventArrivedPromptly -Timer $eventTimer -EventDescription "Baseline rider ping events"
     $baselineSeconds = [int]$baselineEta.Data.eta_seconds
+    $eventTimer = [System.Diagnostics.Stopwatch]::StartNew()
     Invoke-LocationPing -Rider $rider -Lat 12.9000 -Lng 77.5000
     $farLocation = Wait-SseEvent -Name "location" -TimeoutSeconds 10
     $farEta = Wait-SseEvent -Name "eta" -TimeoutSeconds 10
+    Assert-EventArrivedPromptly -Timer $eventTimer -EventDescription "Distant rider ping events"
     $farSeconds = [int]$farEta.Data.eta_seconds
+    $eventTimer = [System.Diagnostics.Stopwatch]::StartNew()
     Invoke-LocationPing -Rider $rider -Lat 12.9840 -Lng 77.6140
     $closeLocation = Wait-SseEvent -Name "location" -TimeoutSeconds 10
     $closeEta = Wait-SseEvent -Name "eta" -TimeoutSeconds 10
+    Assert-EventArrivedPromptly -Timer $eventTimer -EventDescription "Near-destination rider ping events"
     $closeSeconds = [int]$closeEta.Data.eta_seconds
     if ($farLocation.Data.lat -ne 12.9 -or
         $baselineSeconds -eq $farSeconds -or $farSeconds -eq $closeSeconds -or
@@ -451,42 +535,67 @@ try {
     }
     Set-Pass "Rider pings change ETA" `
         "ETA seconds changed with rider movement ($baselineSeconds -> $farSeconds -> $closeSeconds)."
+    Set-Pass "SSE events arrive without buffering" `
+        "Snapshot, status, dispatch, location and ETA updates arrived in <=5 seconds (maximum $([Math]::Round($script:maxEventDelaySeconds, 2)) seconds)."
 
-    $heartbeat = Read-SseFrame -TimeoutSeconds 20
-    if ($null -eq $heartbeat -or $heartbeat.Name -ne "heartbeat") {
-        while ($null -ne $heartbeat -and $heartbeat.Name -ne "heartbeat") {
-            $heartbeat = Read-SseFrame -TimeoutSeconds 20
+    $quietWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $heartbeatCount = 0
+    while ($quietWatch.Elapsed.TotalSeconds -lt 60) {
+        $remainingSeconds = [Math]::Ceiling(60 - $quietWatch.Elapsed.TotalSeconds)
+        $frame = Read-SseFrame -TimeoutSeconds ([Math]::Min(20, [int]$remainingSeconds + 2))
+        if ($null -ne $frame -and $frame.Name -eq "heartbeat") {
+            $heartbeatCount++
         }
     }
-    if ($null -eq $heartbeat -or $heartbeat.Name -ne "heartbeat") {
-        throw "No SSE heartbeat was observed within 20 seconds"
+    $quietWatch.Stop()
+    if ($heartbeatCount -lt 3) {
+        throw "Only $heartbeatCount heartbeat(s) arrived during the 60-second quiet period"
     }
-    Set-Pass "SSE heartbeat observed" "Received heartbeat comment while stream remained open."
+    Set-Pass "SSE stays open for 60 seconds with heartbeats" `
+        "Stream stayed open for 60 quiet seconds and received $heartbeatCount heartbeat(s)."
+
+    $deliveredBody = (@{status = "DELIVERED"} | ConvertTo-Json -Compress)
+    $eventTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    $null = Invoke-JsonApi -Method "POST" -Path "/api/orders/$($order.id)/status" `
+        -Token $rider.token -Body $deliveredBody -ExpectedStatus 200
+    $deliveredEvent = Wait-SseEvent -Name "status" -TimeoutSeconds 10
+    Assert-EventArrivedPromptly -Timer $eventTimer -EventDescription "DELIVERED status event"
+    if ($deliveredEvent.Data.status -ne "DELIVERED") {
+        throw "Final tracking status event was not DELIVERED"
+    }
 } catch {
-    $script:failure = $_.Exception.Message
+    if (-not $script:remoteEvalUnavailable) {
+        $script:failure = $_.Exception.Message
+    }
 } finally {
     Stop-TrackingStream
-    $env:EVAL_HOOKS_ENABLED = "false"
-    try {
-        Invoke-Compose -ComposeArgs @("up", "-d", "--force-recreate", "app")
-        Wait-ForHealth
-        $disabled = Invoke-Api -Method "POST" -Path "/api/eval/actors" `
-            -Body '{"riders":0,"restaurants":0,"customers":0,"near":{"lat":12.97,"lng":77.59},"rider_capacity":1}'
-        if ($disabled.StatusCode -ne 404) {
-            throw "Eval actor endpoint returned HTTP $($disabled.StatusCode), expected 404"
+    if ($remoteMode) {
+        Set-Skipped "Eval hooks disabled again" "Remote eval configuration was not changed by this check."
+    } else {
+        $env:EVAL_HOOKS_ENABLED = "false"
+        try {
+            Invoke-Compose -ComposeArgs @("up", "-d", "--force-recreate", "app")
+            Wait-ForHealth
+            $disabled = Invoke-Api -Method "POST" -Path "/api/eval/actors" `
+                -Body '{"riders":0,"restaurants":0,"customers":0,"near":{"lat":12.97,"lng":77.59},"rider_capacity":1}'
+            if ($disabled.StatusCode -ne 404) {
+                throw "Eval actor endpoint returned HTTP $($disabled.StatusCode), expected 404"
+            }
+            $disabledBody = $disabled.Content | ConvertFrom-Json
+            if ($disabledBody.error.code -ne "EVAL_DISABLED") {
+                throw "Eval actor endpoint did not return EVAL_DISABLED"
+            }
+            Set-Pass "Eval hooks disabled again" "App was recreated with eval disabled; endpoint returns 404 EVAL_DISABLED."
+        } catch {
+            $script:disableFailure = $_.Exception.Message
+            Set-Fail "Eval hooks disabled again" $script:disableFailure
         }
-        $disabledBody = $disabled.Content | ConvertFrom-Json
-        if ($disabledBody.error.code -ne "EVAL_DISABLED") {
-            throw "Eval actor endpoint did not return EVAL_DISABLED"
-        }
-        Set-Pass "Eval hooks disabled again" "App was recreated with eval disabled; endpoint returns 404 EVAL_DISABLED."
-    } catch {
-        $script:disableFailure = $_.Exception.Message
-        Set-Fail "Eval hooks disabled again" $script:disableFailure
     }
 }
 
-if ($null -ne $script:tokensForLogCheck -and $script:tokensForLogCheck.Count -gt 0) {
+if ($remoteMode) {
+    Set-Skipped "JWTs absent from app logs" "Remote container logs are not accessed by this verification."
+} elseif ($null -ne $script:tokensForLogCheck -and $script:tokensForLogCheck.Count -gt 0) {
     try {
         $logs = & docker compose logs --no-color app 2>$null
         if ($LASTEXITCODE -ne 0) {
@@ -506,7 +615,13 @@ if ($null -ne $script:tokensForLogCheck -and $script:tokensForLogCheck.Count -gt
     Set-Fail "JWTs absent from app logs" "No eval JWTs were generated; log check could not run."
 }
 
-if ($null -ne $script:failure) {
+if ($script:remoteEvalUnavailable) {
+    foreach ($name in $script:checks.Keys) {
+        if ($script:checks[$name] -eq "PENDING") {
+            Set-Skipped -Name $name -Details "Remote eval hooks are disabled; the check requires eval actors."
+        }
+    }
+} elseif ($null -ne $script:failure) {
     foreach ($name in $script:checks.Keys) {
         if ($script:checks[$name] -eq "PENDING") {
             Set-Fail -Name $name -Details "Not completed because the live flow stopped early."
@@ -530,7 +645,11 @@ if ($null -ne $script:disableFailure) {
 $failedCount = @($script:checks.Values | Where-Object { $_ -eq "FAIL" }).Count
 $passedCount = @($script:checks.Values | Where-Object { $_ -eq "PASS" }).Count
 Write-Output ("Summary: {0} passed, {1} failed." -f $passedCount, $failedCount)
-Write-Output "INFO: Local Compose was used; no Docker volume was removed."
+if ($remoteMode) {
+    Write-Output "INFO: Remote configuration was not changed; Docker and app logs were not accessed."
+} else {
+    Write-Output "INFO: Local Compose was used; no Docker volume was removed."
+}
 if ($failedCount -gt 0 -or $null -ne $script:failure -or $null -ne $script:disableFailure) {
     exit 1
 }
