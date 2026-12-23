@@ -138,6 +138,38 @@ Configure tracking with `TRACKING_SPEED_KMH`, `TRACKING_PREPARATION_SECONDS`, an
 - Run the end-to-end tracking check locally with Docker Compose using `.\scripts\verify-phase6-live.ps1`. It temporarily enables eval actors, verifies the open SSE stream and auth behavior, then recreates the app with eval hooks disabled and confirms the endpoint returns `404 EVAL_DISABLED`. It does not remove the MySQL volume.
 - For a controlled remote check, pass `-BaseUrl https://your-app.example`. Remote mode never changes deployment configuration, skips Docker and container-log checks, and requires eval actors to already be enabled. It measures event delivery against a 5-second no-buffering threshold and keeps the SSE connection open for a 60-second quiet period to observe heartbeats. If remote eval hooks are disabled, actor-dependent checks are reported as skipped.
 
+## Phase 7: AI support
+
+`POST /api/support/ask` accepts `{"order_id":"<uuid>","question":"..."}` and requires a customer or admin JWT. Customers can ask about their own orders; admins can ask about any order. The endpoint returns `answer`, the `facts` used (order status/payment, rider location freshness, ETA and ETA reason, delay reason/evidence), `mode` (`MODEL` or `TEMPLATE`), and `fallback_reason` (`null` for model answers). Template fallbacks use fixed reason codes: `LLM_NOT_CONFIGURED`, `RATE_LIMIT_OR_QUOTA`, `TIMEOUT`, `TOOL_CALL_ERROR`, `ANSWER_CONTRADICTS_FACTS`, or `MODEL_UNAVAILABLE`. When an answer is rejected for contradicting facts, `fallback_check` identifies the first fixed validation check that failed; otherwise it is `null`. Neither field contains provider error text, rejected answer text, or credentials. An unknown order returns `404`; another customer's order returns `403`.
+
+When configured, the assistant uses the OpenAI-compatible chat-completions endpoint and the `get_order`, `get_rider_location`, `get_eta`, and `get_delay_facts` tools. Each tool independently rechecks authenticated order ownership and returns the request's original fact snapshot. Tool facts come from MySQL and the existing Redis-backed tracking data; code determines order status, ETA, and delay reason. The validator compares the model answer against the same snapshot sent through the tools, so an intervening rider ping cannot make an otherwise matching answer fail validation. Model output that omits/changes those facts is replaced with the code-generated template. Tool calling is limited to three model requests per question. Rate-limit, quota, timeout, and other model failures immediately use the template, without retrying; the model credential and upstream error details are never logged or returned.
+
+Set `LLM_BASE_URL`, `LLM_MODEL`, and `LLM_API_KEY` in the app environment to enable model answers. For Gemini, use its OpenAI-compatible API base URL (for example `https://generativelanguage.googleapis.com/v1beta/openai`) and a model that supports function calling. Compose passes these variables through from the repository `.env`. **If `LLM_API_KEY` is unset or blank, support remains available in template-only mode**; configure all three variables to enable model wording. Keep the API key in a secret manager for deployments. These settings are optional in Railway too.
+
+The admin-only `GET /api/admin/support/delays/{orderId}` endpoint returns the code-classified delay facts for operations. Classification uses these UTC elapsed-time thresholds:
+
+| Delay reason | Classification threshold |
+|---|---|
+| `PAYMENT_DELAY` | Payment is still `PENDING` 5 minutes after order creation |
+| `RESTAURANT_DELAY` | Order remains `ACCEPTED` for 15 minutes |
+| `NO_RIDER_AVAILABLE` | Order remains `READY` without an assigned rider for 5 minutes |
+| `RIDER_LOCATION_STALE` | Assigned rider has no location ping in the last 60 seconds |
+| `RIDER_TRAVEL_DELAY` | Assigned rider has not picked up within 15 minutes of `READY`, or the order has remained `PICKED_UP` for 30 minutes |
+| `UNKNOWN` | None of the applicable thresholds has been exceeded |
+
+These are operational classification thresholds, not promises of delivery time. When multiple conditions apply, payment, restaurant, and no-rider thresholds are checked before stale location and rider travel; stale location takes priority over rider travel.
+
+Phase 7 integration tests use a fake chat-completions client and Testcontainers MySQL 8 and Redis, so no LLM key or network access is needed to run them. The tests cover all order statuses, ownership, unknown orders, model failure/timeout fallback, fact contradiction/prompt injection, admin delay classification, and validation against an unchanged ETA snapshot when a rider ping arrives mid-request.
+
+### Phase 7 verification
+
+- `mvn test`: 62 tests passed, 0 failures, 0 errors, 0 skipped. Integration tests used Testcontainers MySQL 8 and Redis.
+- `.\scripts\verify-phase7-live.ps1`: 16 checks passed, 0 failed, 0 skipped across the five order stages and both customer-authored questions.
+- A local Gemini-backed `/api/support/ask` request returned `mode=MODEL` with the validated `PLACED` status and facts. The API key was not printed. Eval hooks were disabled again after the check.
+- Docker Compose configuration validated; the rebuilt local app and its MySQL/Redis dependencies reported healthy.
+
+Run the end-to-end Phase 7 flow locally with `.\scripts\verify-phase7-live.ps1`. It creates eval actors, creates and pays an order with a signed webhook, asks both support questions at each order stage, and checks customer ownership and missing-token responses. For a remote deployment use `.\scripts\verify-phase7-live.ps1 -BaseUrl https://your-app.example`; remote eval actors must already be enabled. Remote mode does not modify deployment settings, so disable remote eval hooks in the deployment environment after the run. The script prints each answer, model/template source, and facts, but never prints actor tokens or the API key. The order GET endpoint returns status and total but no ETA; the script checks answer status against that endpoint and checks answer ETA against the returned `facts.eta` from the code-owned `get_eta` tool.
+
 ## Railway deployment
 
 The app listens on the `PORT` environment variable supplied by Railway; if it is absent (local development and Docker Compose), the app listens on port `8080`. Railway should route traffic to the injected port. No port value needs to be hardcoded in Railway.
@@ -161,6 +193,9 @@ Set these environment variables on the **app service** in Railway:
 | `TRACKING_SPEED_KMH` | No | Defaults to `20` km/h |
 | `TRACKING_PREPARATION_SECONDS` | No | Defaults to `900` seconds |
 | `TRACKING_HEARTBEAT_SECONDS` | No | Defaults to `15` seconds |
+| `LLM_BASE_URL` | No | OpenAI-compatible API base URL; blank disables model answers |
+| `LLM_MODEL` | No | Chat-completions model with tool-calling support |
+| `LLM_API_KEY` | No | Secret API key; blank enables template-only mode |
 | `PORT` | Railway-provided | The app binds to this value; do not set a fixed port in production |
 
 Use Railway's MySQL and Redis service variables to populate the app-facing variables above. `MYSQL_PASSWORD` and `MYSQL_ROOT_PASSWORD` are consumed by this repository's Docker Compose MySQL service only; Railway's app connects using `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and `SPRING_DATASOURCE_PASSWORD`. The application does not require the MySQL root password.

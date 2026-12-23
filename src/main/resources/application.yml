@@ -45,6 +45,11 @@ tracking:
   preparation-seconds: ${TRACKING_PREPARATION_SECONDS:900}
   heartbeat-seconds: ${TRACKING_HEARTBEAT_SECONDS:15}
 
+llm:
+  base-url: ${LLM_BASE_URL:}
+  model: ${LLM_MODEL:}
+  api-key: ${LLM_API_KEY:}
+
 springdoc:
   swagger-ui:
     path: /docs
