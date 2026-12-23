@@ -116,6 +116,27 @@ python .\scripts\simulate_phase5.py --base-url https://your-app.up.railway.app -
 
 Optional arguments `--orders`, `--riders`, `--duration-seconds`, `--rider-capacity`, and `--drain-timeout-seconds` tune the workload; the required run defaults are 300 orders, 100 riders, and 120 seconds.
 
+## Phase 6: live tracking and ETA
+
+`GET /api/orders/{id}/track` is an SSE endpoint. A connection sends a `snapshot` event immediately, followed by `status`, `location`, and `eta` events published through Redis pub/sub. SSE comments named `heartbeat` keep the connection alive. Redis pub/sub is instance-independent: publishing on any app instance reaches subscribers connected to every app instance.
+
+Tracking is restricted to the order customer and admins. Browser `EventSource` clients may send the JWT as `?token=<jwt>`; normal API clients may use `Authorization: Bearer <jwt>`. Query tokens are accepted only for authentication and are never logged by application code.
+
+The ETA uses a configurable average speed, default `20` km/h, and a configurable preparation window, default `900` seconds:
+
+- Before `PICKED_UP`, ETA is the larger of remaining preparation time and rider-to-restaurant travel, plus restaurant-to-customer travel.
+- After `PICKED_UP`, ETA is rider-to-customer travel.
+- Both distance calculations use haversine distance multiplied by `1.3`.
+- A missing assigned rider returns ETA `null` with reason `NO_RIDER_ASSIGNED`.
+- A missing or older-than-60-second rider location returns ETA `null` with reason `RIDER_LOCATION_STALE`.
+
+Configure tracking with `TRACKING_SPEED_KMH`, `TRACKING_PREPARATION_SECONDS`, and `TRACKING_HEARTBEAT_SECONDS` (default `15` seconds). Railway Redis authentication is supported through `SPRING_DATA_REDIS_PASSWORD`.
+
+### Phase 6 verification
+
+- `mvn clean test`: 50 tests passed, 0 failures, 0 errors, 0 skipped. The Testcontainers integration tests used real MySQL 8 and Redis.
+- Run the end-to-end tracking check locally with Docker Compose using `.\scripts\verify-phase6-live.ps1`. It temporarily enables eval actors, verifies the open SSE stream and auth behavior, then recreates the app with eval hooks disabled and confirms the endpoint returns `404 EVAL_DISABLED`. It does not remove the MySQL volume.
+
 ## Railway deployment
 
 The app listens on the `PORT` environment variable supplied by Railway; if it is absent (local development and Docker Compose), the app listens on port `8080`. Railway should route traffic to the injected port. No port value needs to be hardcoded in Railway.
@@ -136,6 +157,9 @@ Set these environment variables on the **app service** in Railway:
 | `ADMIN_USERNAME` | No | Defaults to `admin` |
 | `EVAL_HOOKS_ENABLED` | No | Defaults to `false`; leave unset or set to `false` in production |
 | `JWT_EXPIRY_MINUTES` | No | Defaults to `1440` |
+| `TRACKING_SPEED_KMH` | No | Defaults to `20` km/h |
+| `TRACKING_PREPARATION_SECONDS` | No | Defaults to `900` seconds |
+| `TRACKING_HEARTBEAT_SECONDS` | No | Defaults to `15` seconds |
 | `PORT` | Railway-provided | The app binds to this value; do not set a fixed port in production |
 
 Use Railway's MySQL and Redis service variables to populate the app-facing variables above. `MYSQL_PASSWORD` and `MYSQL_ROOT_PASSWORD` are consumed by this repository's Docker Compose MySQL service only; Railway's app connects using `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and `SPRING_DATASOURCE_PASSWORD`. The application does not require the MySQL root password.

@@ -20,6 +20,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import com.tomato.tracking.TrackingService;
 
 @Service
 public class DispatchService {
@@ -29,14 +30,17 @@ public class DispatchService {
     private final JdbcTemplate jdbc;
     private final RiderLocationService locations;
     private final TransactionTemplate transactions;
+    private final TrackingService tracking;
 
     public DispatchService(
         JdbcTemplate jdbc,
         RiderLocationService locations,
-        PlatformTransactionManager transactionManager) {
+        PlatformTransactionManager transactionManager,
+        TrackingService tracking) {
         this.jdbc = jdbc;
         this.locations = locations;
         this.transactions = new TransactionTemplate(transactionManager);
+        this.tracking = tracking;
     }
 
     public void dispatchReadyOrder(UUID orderId) {
@@ -82,6 +86,7 @@ public class DispatchService {
             throw new ApiException(HttpStatus.CONFLICT, ErrorCode.OFFER_EXPIRED,
                 "The rider offer has expired");
         }
+        tracking.publishOrderUpdate(result.orderId());
         return new RiderOfferAcceptedResponse(result.offerId(), result.orderId(), "ACCEPTED");
     }
 

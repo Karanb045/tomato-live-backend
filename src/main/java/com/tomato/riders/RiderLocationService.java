@@ -13,6 +13,7 @@ import org.springframework.data.geo.Point;
 import org.springframework.data.redis.connection.RedisGeoCommands;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import com.tomato.tracking.TrackingService;
 
 @Service
 public class RiderLocationService {
@@ -22,15 +23,18 @@ public class RiderLocationService {
     private static final double MAX_EARTH_DISTANCE_KILOMETERS = 20_100.0;
 
     private final StringRedisTemplate redis;
+    private final TrackingService tracking;
 
-    public RiderLocationService(StringRedisTemplate redis) {
+    public RiderLocationService(StringRedisTemplate redis, TrackingService tracking) {
         this.redis = redis;
+        this.tracking = tracking;
     }
 
     public void recordLocation(UUID riderId, double lat, double lng) {
         String member = riderId.toString();
         redis.opsForGeo().add(GEO_KEY, new Point(lng, lat), member);
         redis.opsForZSet().add(LAST_SEEN_KEY, member, System.currentTimeMillis());
+        tracking.publishLocation(riderId, lat, lng);
     }
 
     public List<UUID> nearbyOnlineRiders(double lat, double lng) {

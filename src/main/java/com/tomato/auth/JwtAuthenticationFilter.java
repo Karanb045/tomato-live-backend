@@ -26,9 +26,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
         String header = request.getHeader("Authorization");
+        String token = null;
         if (header != null && header.startsWith("Bearer ")) {
+            token = header.substring(7);
+        } else if (request.getRequestURI().matches("/api/orders/[^/]+/track")
+            && request.getParameter("token") != null) {
+            token = request.getParameter("token");
+        }
+        if (token != null) {
             try {
-                Claims claims = jwtService.parse(header.substring(7));
+                Claims claims = jwtService.parse(token);
                 UUID userId = UUID.fromString(claims.getSubject());
                 String role = claims.get("role", String.class);
                 var principal = new AuthPrincipal(userId, role);

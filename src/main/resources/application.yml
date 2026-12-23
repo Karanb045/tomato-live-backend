@@ -13,6 +13,7 @@ spring:
     redis:
       host: ${SPRING_DATA_REDIS_HOST:localhost}
       port: ${SPRING_DATA_REDIS_PORT:6379}
+      password: ${SPRING_DATA_REDIS_PASSWORD:}
   flyway:
     enabled: true
   jpa:
@@ -38,6 +39,11 @@ admin:
 payment:
   webhook:
     secret: ${PAYMENT_WEBHOOK_SECRET}
+
+tracking:
+  speed-kmh: ${TRACKING_SPEED_KMH:20}
+  preparation-seconds: ${TRACKING_PREPARATION_SECONDS:900}
+  heartbeat-seconds: ${TRACKING_HEARTBEAT_SECONDS:15}
 
 springdoc:
   swagger-ui:

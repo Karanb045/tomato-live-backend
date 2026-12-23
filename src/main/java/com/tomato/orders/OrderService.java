@@ -22,6 +22,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import com.tomato.tracking.TrackingService;
 
 @Service
 public class OrderService {
@@ -31,14 +32,17 @@ public class OrderService {
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactions;
     private final DispatchService dispatchService;
+    private final TrackingService trackingService;
 
     public OrderService(JdbcTemplate jdbc, ObjectMapper objectMapper,
                         PlatformTransactionManager transactionManager,
-                        DispatchService dispatchService) {
+                        DispatchService dispatchService,
+                        TrackingService trackingService) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.transactions = new TransactionTemplate(transactionManager);
         this.dispatchService = dispatchService;
+        this.trackingService = trackingService;
     }
 
     public OrderResponse create(AuthPrincipal principal, String idempotencyKey, CreateOrderRequest request) {
@@ -85,7 +89,7 @@ public class OrderService {
     }
 
     public OrderResponse transition(UUID orderId, AuthPrincipal principal, OrderStatus target) {
-        return executeWithDeadlockRetry(() -> transactions.execute(status -> {
+        OrderResponse response = executeWithDeadlockRetry(() -> transactions.execute(status -> {
             List<OrderRow> rows = jdbc.query(
                 "SELECT id, customer_id, restaurant_id, rider_id, status, payment_status, total " +
                     "FROM orders WHERE id = ? FOR UPDATE",
@@ -139,6 +143,8 @@ public class OrderService {
             insertEvent(orderId, order.status(), target, principal);
             return new OrderResponse(order.id(), target, order.total());
         }));
+        trackingService.publishStatus(orderId, target);
+        return response;
     }
 
     private OrderResponse createInTransaction(AuthPrincipal principal, String idempotencyKey,
