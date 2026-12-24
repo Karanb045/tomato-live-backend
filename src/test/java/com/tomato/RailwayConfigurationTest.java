@@ -23,6 +23,11 @@ class RailwayConfigurationTest {
         assertEquals("8080", configuredPort(Map.of()));
     }
 
+    @Test
+    void scheduledJobsUseAtLeastFiveThreads() throws IOException {
+        assertEquals("5", configuredProperty("spring.task.scheduling.pool.size"));
+    }
+
     private String configuredPort(Map<String, Object> overrides) throws IOException {
         MockEnvironment environment = new MockEnvironment();
         environment.getPropertySources().addFirst(new MapPropertySource("test-overrides", overrides));
@@ -31,5 +36,13 @@ class RailwayConfigurationTest {
         applicationProperties.forEach(environment.getPropertySources()::addLast);
 
         return environment.resolveRequiredPlaceholders(environment.getRequiredProperty("server.port"));
+    }
+
+    private String configuredProperty(String name) throws IOException {
+        MockEnvironment environment = new MockEnvironment();
+        List<PropertySource<?>> applicationProperties = new YamlPropertySourceLoader()
+            .load("application", new ClassPathResource("application.yml"));
+        applicationProperties.forEach(environment.getPropertySources()::addLast);
+        return environment.getRequiredProperty(name);
     }
 }

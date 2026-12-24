@@ -26,6 +26,8 @@ import com.tomato.tracking.TrackingService;
 public class DispatchService {
     private static final int MAX_DEADLOCK_ATTEMPTS = 3;
     private static final int MAX_RETRY_DELAY_SECONDS = 60;
+    private static final org.slf4j.Logger log =
+        org.slf4j.LoggerFactory.getLogger(DispatchService.class);
 
     private final JdbcTemplate jdbc;
     private final RiderLocationService locations;
@@ -110,7 +112,7 @@ public class DispatchService {
     }
 
     public void sweepReadyOrders() {
-        executeWithDeadlockRetry(() -> transactions.execute(status -> {
+        Integer requeuedResult = executeWithDeadlockRetry(() -> transactions.execute(status -> {
             List<UUID> dueOrders = jdbc.query(
                 "SELECT o.id FROM orders o " +
                     "WHERE o.status = 'READY' AND o.rider_id IS NULL " +
@@ -124,6 +126,40 @@ public class DispatchService {
                     "UPDATE orders SET dispatch_retry_at = SYSDATE(6) WHERE id = ?",
                     orderId.toString());
                 insertOutbox(orderId);
+            }
+            return dueOrders.size();
+        }));
+        int requeued = requeuedResult == null ? 0 : requeuedResult;
+        if (requeued > 0) {
+            log.info("Requeued {} READY orders for dispatch", requeued);
+        } else {
+            log.debug("Requeued 0 READY orders for dispatch");
+        }
+    }
+
+    public void recordDispatchFailure(UUID orderId) {
+        executeWithDeadlockRetry(() -> transactions.execute(status -> {
+            List<LockedOrder> orders = jdbc.query(
+                "SELECT status, rider_id, dispatch_round, dispatch_failures FROM orders " +
+                    "WHERE id = ? FOR UPDATE",
+                (rs, rowNum) -> new LockedOrder(
+                    rs.getString("status"),
+                    nullableUuid(rs.getString("rider_id")),
+                    rs.getInt("dispatch_round"),
+                    rs.getInt("dispatch_failures")),
+                orderId.toString());
+            if (orders.isEmpty()) {
+                return null;
+            }
+            LockedOrder order = orders.getFirst();
+            if (!OrderStatus.READY.name().equals(order.status()) || order.riderId() != null) {
+                return null;
+            }
+            List<String> liveOffers = jdbc.query(
+                "SELECT id FROM offer WHERE order_id = ? AND status IN ('PENDING', 'ACCEPTED') FOR UPDATE",
+                (rs, rowNum) -> rs.getString("id"), orderId.toString());
+            if (liveOffers.isEmpty()) {
+                scheduleBackoff(orderId, order.dispatchFailures());
             }
             return null;
         }));

@@ -19,6 +19,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 NEAR = {"lat": 12.97, "lng": 77.59}
 ITEM = {"name": "Phase 5 dispatch simulation", "qty": 1, "price": 100}
+MAX_NETWORK_ATTEMPTS = 4
+NETWORK_RETRY_BACKOFF_SECONDS = 0.25
+
+
+class TransientNetworkError(RuntimeError):
+    pass
 
 
 def read_webhook_secret():
@@ -54,15 +60,22 @@ def api_request(base_url, method, path, token=None, body=None, headers=None,
     request = urllib.request.Request(
         base_url + path, data=data, headers=request_headers, method=method
     )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            status = response.status
-            content = response.read()
-    except urllib.error.HTTPError as error:
-        status = error.code
-        content = error.read()
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
-        raise RuntimeError(f"{method} {path} failed: {error}") from error
+    for attempt in range(1, MAX_NETWORK_ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                status = response.status
+                content = response.read()
+            break
+        except urllib.error.HTTPError as error:
+            status = error.code
+            content = error.read()
+            break
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            if attempt == MAX_NETWORK_ATTEMPTS:
+                raise TransientNetworkError(
+                    f"{method} {path} failed after {attempt} attempts: {error}"
+                ) from error
+            time.sleep(NETWORK_RETRY_BACKOFF_SECONDS * attempt)
 
     if status not in expected:
         message = content.decode("utf-8", errors="replace")[:500]
@@ -151,16 +164,22 @@ def main():
     accepted = []
     pending_by_rider = {rider["id"]: {} for rider in riders}
     active_load_by_rider = {rider["id"]: 0 for rider in riders}
-    errors = []
-    error_count = 0
+    client_network_errors = []
+    app_errors = []
+    client_network_error_count = 0
+    app_error_count = 0
     peak_observed_load = {rider["id"]: 0 for rider in riders}
 
-    def record_error(message):
-        nonlocal error_count
+    def record_error(message, network=False):
+        nonlocal client_network_error_count, app_error_count
         with lock:
-            error_count += 1
-            if len(errors) < 10:
-                errors.append(message)
+            target = client_network_errors if network else app_errors
+            if network:
+                client_network_error_count += 1
+            else:
+                app_error_count += 1
+            if len(target) < 10:
+                target.append(message)
 
     def observe_capacity():
         for rider in riders:
@@ -238,7 +257,7 @@ def main():
                                 observe_capacity()
                 consecutive_errors = 0
             except Exception as error:  # Keep the remaining riders active on transient failures.
-                record_error(f"Rider {index}: {error}")
+                record_error(f"Rider {index}: {error}", isinstance(error, TransientNetworkError))
                 consecutive_errors += 1
                 if consecutive_errors >= 10:
                     break
@@ -284,9 +303,10 @@ def main():
             token=restaurant["token"],
             body={"status": "READY"},
         )
-        return order["id"]
+        return order["id"], customer["token"]
 
     order_ids = []
+    order_tokens = {}
     started_at = time.monotonic()
     interval = args.duration_seconds / args.orders
     with concurrent.futures.ThreadPoolExecutor(max_workers=50) as executor:
@@ -300,9 +320,11 @@ def main():
         submission_finished_at = time.monotonic()
         for index, future in enumerate(futures):
             try:
-                order_ids.append(future.result())
+                order_id, customer_token = future.result()
+                order_ids.append(order_id)
+                order_tokens[order_id] = customer_token
             except Exception as error:
-                record_error(f"Order {index}: {error}")
+                record_error(f"Order {index}: {error}", isinstance(error, TransientNetworkError))
 
     deadline = time.monotonic() + args.drain_timeout_seconds
     expected_ready = set(order_ids)
@@ -318,6 +340,20 @@ def main():
     stop.set()
     for thread in rider_threads:
         thread.join(timeout=10)
+
+    server_statuses = {}
+    for order_id in order_ids:
+        try:
+            _, server_order = api_request(
+                base_url,
+                "GET",
+                f"/api/orders/{order_id}",
+                token=order_tokens[order_id],
+                expected=(200,),
+            )
+            server_statuses[order_id] = server_order["status"]
+        except Exception as error:
+            record_error(f"Truth lookup {order_id}: {error}", isinstance(error, TransientNetworkError))
 
     with lock:
         assignments = list(accepted)
@@ -350,7 +386,8 @@ def main():
         if load > actual_capacities[rider_id]
     }
     assigned_simulation_orders = {
-        assignment["order_id"] for assignment in simulation_assignments
+        order_id for order_id, status in server_statuses.items()
+        if status in {"ACCEPTED", "PICKED_UP", "DELIVERED"}
     }
     unassigned = expected_ready - assigned_simulation_orders
     free_capacity = sum(
@@ -373,7 +410,8 @@ def main():
         durations[max(0, math.ceil(len(durations) * 0.95) - 1)] if durations else None
     )
     violations = bool(
-        double_assignments or over_capacity or unassigned or error_count
+        double_assignments or over_capacity or unassigned or
+        client_network_error_count or app_error_count
     )
 
     print("Phase 5 dispatch simulation")
@@ -392,8 +430,11 @@ def main():
         print("Time to assign: unavailable (no completed assignments)")
     else:
         print(f"Time to assign: average {average_seconds:.3f}s; p95 {p95_seconds:.3f}s")
-    print(f"API/order errors: {error_count}")
-    for error in errors:
+    print(f"Client network errors: {client_network_error_count}")
+    for error in client_network_errors:
+        print(f"  NETWORK: {error}")
+    print(f"Application/order errors: {app_error_count}")
+    for error in app_errors:
         print(f"  ERROR: {error}")
     if double_assignments:
         print(f"  Affected orders: {list(double_assignments)[:10]}")

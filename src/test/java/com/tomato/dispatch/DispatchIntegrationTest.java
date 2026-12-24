@@ -1,6 +1,7 @@
 package com.tomato.dispatch;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -41,6 +42,9 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.boot.test.mock.mockito.SpyBean;
+
+import static org.mockito.Mockito.doThrow;
 
 @SpringBootTest(properties = {
     "jwt.secret=phase4-integration-test-secret-key-at-least-32-bytes",
@@ -63,6 +67,7 @@ class DispatchIntegrationTest extends Phase1IntegrationTestBase {
     @Autowired private DispatchService dispatch;
     @Autowired private DispatchStreamWorker streamWorker;
     @Autowired private OrderService orders;
+    @SpyBean private DispatchService dispatchSpy;
 
     private Actor customer;
     private Actor restaurant;
@@ -145,6 +150,39 @@ class DispatchIntegrationTest extends Phase1IntegrationTestBase {
         assertNull(jdbc.queryForObject(
             "SELECT dispatch_retry_at FROM orders WHERE id = ?", java.sql.Timestamp.class,
             orderId.toString()));
+    }
+
+    @Test
+    void sweepingWithNoDueOrdersIsANoOp() {
+        UUID orderId = insertOrder("READY");
+        jdbc.update(
+            "UPDATE orders SET dispatch_retry_at = DATE_ADD(SYSDATE(6), INTERVAL 60 SECOND) " +
+                "WHERE id = ?",
+            orderId.toString());
+
+        assertDoesNotThrow(() -> dispatch.sweepReadyOrders());
+        assertEquals(0, jdbc.queryForObject(
+            "SELECT COUNT(*) FROM dispatch_outbox WHERE order_id = ?",
+            Integer.class, orderId.toString()));
+    }
+
+    @Test
+    void workerExceptionRecordsRetryStateAndLeavesMessagePending() {
+        UUID orderId = insertOrder("READY");
+        StreamOperations<String, String, String> streams =
+            redis.<String, String>opsForStream();
+        streams.add(DispatchStreamWorker.STREAM_KEY, Map.of("order_id", orderId.toString()));
+        doThrow(new IllegalStateException("synthetic dispatch failure"))
+            .when(dispatchSpy).dispatchReadyOrder(orderId);
+
+        streamWorker.consumeStreamBatch();
+
+        assertTrue(jdbc.queryForObject(
+            "SELECT dispatch_retry_at IS NOT NULL FROM orders WHERE id = ?",
+            Boolean.class, orderId.toString()));
+        assertEquals(1, streams.pending(
+            DispatchStreamWorker.STREAM_KEY, DispatchStreamWorker.CONSUMER_GROUP)
+            .getTotalPendingMessages());
     }
 
     @Test

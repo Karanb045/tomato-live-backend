@@ -1,6 +1,10 @@
 spring:
   application:
     name: tomato-live
+  task:
+    scheduling:
+      pool:
+        size: 5
   jackson:
     property-naming-strategy: SNAKE_CASE
   datasource:
@@ -14,6 +18,7 @@ spring:
       host: ${SPRING_DATA_REDIS_HOST:localhost}
       port: ${SPRING_DATA_REDIS_PORT:6379}
       password: ${SPRING_DATA_REDIS_PASSWORD:}
+      timeout: 2s
   flyway:
     enabled: true
   jpa:

@@ -147,6 +147,12 @@ public class DispatchStreamWorker {
                 streams.acknowledge(STREAM_KEY, CONSUMER_GROUP, record.getId());
             } catch (RuntimeException ex) {
                 log.error("Dispatch stream processing failed for order {}", orderId, ex);
+                try {
+                    dispatch.recordDispatchFailure(orderId);
+                } catch (RuntimeException retryFailure) {
+                    log.error("Could not record dispatch retry state for order {}", orderId,
+                        retryFailure);
+                }
             }
         }
     }
