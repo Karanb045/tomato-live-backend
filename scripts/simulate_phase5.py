@@ -21,6 +21,8 @@ NEAR = {"lat": 12.97, "lng": 77.59}
 ITEM = {"name": "Phase 5 dispatch simulation", "qty": 1, "price": 100}
 MAX_NETWORK_ATTEMPTS = 4
 NETWORK_RETRY_BACKOFF_SECONDS = 0.25
+RATE_LIMIT_RESPONSES = 0
+RATE_LIMIT_LOCK = threading.Lock()
 
 
 class TransientNetworkError(RuntimeError):
@@ -69,6 +71,10 @@ def api_request(base_url, method, path, token=None, body=None, headers=None,
         except urllib.error.HTTPError as error:
             status = error.code
             content = error.read()
+            if status == 429:
+                global RATE_LIMIT_RESPONSES
+                with RATE_LIMIT_LOCK:
+                    RATE_LIMIT_RESPONSES += 1
             break
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             if attempt == MAX_NETWORK_ATTEMPTS:
@@ -434,6 +440,7 @@ def main():
     for error in client_network_errors:
         print(f"  NETWORK: {error}")
     print(f"Application/order errors: {app_error_count}")
+    print(f"Rate-limit responses (HTTP 429): {RATE_LIMIT_RESPONSES}")
     for error in app_errors:
         print(f"  ERROR: {error}")
     if double_assignments:

@@ -250,6 +250,7 @@ class DispatchIntegrationTest extends Phase1IntegrationTestBase {
             riders.add(actor);
             locations.recordLocation(actor.id(), RESTAURANT_LAT + i * 0.00001, RESTAURANT_LNG);
         }
+        awaitRiderLocations(100);
         List<UUID> orderIds = new ArrayList<>();
         for (int i = 0; i < 300; i++) {
             orderIds.add(insertOrder("READY"));
@@ -574,10 +575,40 @@ class DispatchIntegrationTest extends Phase1IntegrationTestBase {
     }
 
     private UUID offerId(UUID orderId) {
-        return UUID.fromString(jdbc.queryForObject(
-            "SELECT id FROM offer WHERE order_id = ? AND status IN ('PENDING', 'ACCEPTED') " +
-                "ORDER BY created_at DESC LIMIT 1",
-            String.class, orderId.toString()));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        List<String> offerIds = List.of();
+        while (System.nanoTime() < deadline) {
+            offerIds = jdbc.queryForList(
+                "SELECT id FROM offer WHERE order_id = ? AND status IN ('PENDING', 'ACCEPTED') " +
+                    "ORDER BY created_at DESC LIMIT 1",
+                String.class, orderId.toString());
+            if (!offerIds.isEmpty()) break;
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("Interrupted while waiting for offer " + orderId, interrupted);
+            }
+        }
+        assertTrue(!offerIds.isEmpty(), "Timed out waiting for dispatch offer " + orderId);
+        return UUID.fromString(offerIds.get(0));
+    }
+
+    private void awaitRiderLocations(int expectedCount) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        int visibleCount = 0;
+        while (System.nanoTime() < deadline) {
+            visibleCount = locations.nearbyOnlineRiders(RESTAURANT_LAT, RESTAURANT_LNG).size();
+            if (visibleCount >= expectedCount) return;
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("Interrupted while waiting for rider locations", interrupted);
+            }
+        }
+        assertTrue(visibleCount >= expectedCount,
+            "Timed out waiting for " + expectedCount + " online rider locations; saw " + visibleCount);
     }
 
     private UUID offerIdForRider(UUID orderId, UUID riderId) {

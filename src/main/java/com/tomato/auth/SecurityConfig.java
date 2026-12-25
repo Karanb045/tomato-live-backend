@@ -12,6 +12,7 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import com.tomato.common.ApiAccessDeniedHandler;
 import com.tomato.common.ApiAuthenticationEntryPoint;
+import com.tomato.common.RateLimitingFilter;
 
 @Configuration
 @EnableMethodSecurity
@@ -21,7 +22,8 @@ public class SecurityConfig {
         HttpSecurity http,
         JwtAuthenticationFilter jwtFilter,
         ApiAuthenticationEntryPoint authenticationEntryPoint,
-        ApiAccessDeniedHandler accessDeniedHandler) throws Exception {
+        ApiAccessDeniedHandler accessDeniedHandler,
+        RateLimitingFilter rateLimitingFilter) throws Exception {
         http.csrf(csrf -> csrf.disable())
             .cors(Customizer.withDefaults())
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -35,7 +37,8 @@ public class SecurityConfig {
                 .requestMatchers("/api/eval/actors").permitAll()
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .anyRequest().authenticated())
-            .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class);
+            .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class)
+            .addFilterAfter(rateLimitingFilter, JwtAuthenticationFilter.class);
         return http.build();
     }
 

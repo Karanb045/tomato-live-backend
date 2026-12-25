@@ -50,6 +50,15 @@ tracking:
   preparation-seconds: ${TRACKING_PREPARATION_SECONDS:900}
   heartbeat-seconds: ${TRACKING_HEARTBEAT_SECONDS:15}
 
+rate-limit:
+  enabled: ${RATE_LIMIT_ENABLED:true}
+  window-seconds: ${RATE_LIMIT_WINDOW_SECONDS:60}
+  default-requests: ${RATE_LIMIT_DEFAULT_REQUESTS:3000}
+  login-requests: ${RATE_LIMIT_LOGIN_REQUESTS:10}
+  support-requests: ${RATE_LIMIT_SUPPORT_REQUESTS:20}
+  eval-requests: ${RATE_LIMIT_EVAL_REQUESTS:60}
+  trusted-proxy-hops: ${RATE_LIMIT_TRUSTED_PROXY_HOPS:1}
+
 llm:
   base-url: ${LLM_BASE_URL:}
   model: ${LLM_MODEL:}

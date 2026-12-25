@@ -26,6 +26,13 @@ JWT_SECRET
 LLM_API_KEY
 LLM_BASE_URL
 LLM_MODEL
+RATE_LIMIT_DEFAULT_REQUESTS
+RATE_LIMIT_ENABLED
+RATE_LIMIT_EVAL_REQUESTS
+RATE_LIMIT_LOGIN_REQUESTS
+RATE_LIMIT_SUPPORT_REQUESTS
+RATE_LIMIT_TRUSTED_PROXY_HOPS
+RATE_LIMIT_WINDOW_SECONDS
 MYSQL_DATABASE
 MYSQL_PASSWORD
 MYSQL_ROOT_PASSWORD
@@ -350,6 +357,24 @@ Run the end-to-end Phase 7 flow locally with `.\scripts\verify-phase7-live.ps1`.
 
 The live base URL is <https://tomato-live-backend-production.up.railway.app>; `/health` and `/docs` are available there. The app binds to Railway's `PORT` and uses port `8080` locally. Map Railway's MySQL and Redis service values to the app-facing names listed above. `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`, and `MYSQL_ROOT_PASSWORD` are for this repository's Compose MySQL service, not Railway's app connection.
 
+## Rate limiting bonus
+
+Rate limiting is enabled by default and uses an atomic fixed Redis window. The counter key is scoped to the JWT subject when a valid JWT is present, otherwise to the client IP. On Railway, the client IP is taken from the left-most `X-Forwarded-For` address using `RATE_LIMIT_TRUSTED_PROXY_HOPS=1` (one trusted Railway proxy hop); the direct socket address is the fallback when the header is absent. Redis errors are logged and requests are allowed (fail open).
+
+Configure the limiter with these environment variables:
+
+| Variable | Default | Meaning |
+|---|---:|---|
+| `RATE_LIMIT_ENABLED` | `true` | Set to `false` to disable all rate limiting. |
+| `RATE_LIMIT_WINDOW_SECONDS` | `60` | Fixed counter window length. |
+| `RATE_LIMIT_DEFAULT_REQUESTS` | `3000` | General per-user/IP limit. |
+| `RATE_LIMIT_LOGIN_REQUESTS` | `10` | `POST /api/auth/login` per IP. |
+| `RATE_LIMIT_SUPPORT_REQUESTS` | `20` | `POST /api/support/ask` per JWT subject (or IP). |
+| `RATE_LIMIT_EVAL_REQUESTS` | `60` | `POST /api/eval/actors` per IP when unauthenticated. |
+| `RATE_LIMIT_TRUSTED_PROXY_HOPS` | `1` | Number of trusted proxy hops used to resolve `X-Forwarded-For`. |
+
+Rider location pings, rider offer polling, rider offer acceptance, the payment webhook, `GET /api/orders/**`, `/health`, `/docs` and its documentation assets, and SSE tracking connections are exempt so normal dispatch and tracking traffic are not throttled. Tight limits remain only on login and support questions; eval actor creation has a 60/minute IP limit. Limited requests return `429` with the standard error shape and a `Retry-After` header. The response code is `RATE_LIMITED` and includes `details.retry_after_seconds`.
+
 ## Configuration and security
 
 - Normal-profile startup requires `JWT_SECRET` (at least 32 bytes), `ADMIN_PASSWORD`, `PAYMENT_WEBHOOK_SECRET`, and `SPRING_DATASOURCE_PASSWORD`; Compose supplies `SPRING_DATASOURCE_PASSWORD` from `MYSQL_PASSWORD`. Docker Compose also requires `MYSQL_PASSWORD` and `MYSQL_ROOT_PASSWORD`.
@@ -377,7 +402,7 @@ Each accepted rider location ping updates Redis GEO coordinates and a last-seen 
 - Payment is received through a signed webhook; the service does not call a payment processor. A late payment or cancellation can require an external refund, reported as `REFUND_REQUIRED`.
 - Redis holds live rider location and coordination/tracking data. This implementation does not persist every location ping to MySQL.
 - AI support is optional. With blank model settings or provider errors, it returns deterministic templates; the model cannot determine status, ETA, or delay classification.
-- Rate limiting, surge-aware assignment, and multi-order rider batching are not implemented.
+- Surge-aware assignment and multi-order rider batching are not implemented.
 - Eval hooks are disabled by default and should remain disabled in public production unless a controlled test explicitly requires them. The remote verifier does not modify deployment settings.
 
 AI assistance was used while implementing and documenting this project. The code, tests, and operational evidence—not generated prose—are the source of truth for behavior and performance; review the API contract and deployment settings before relying on them operationally.
