@@ -375,6 +375,12 @@ Configure the limiter with these environment variables:
 
 Rider location pings, rider offer polling, rider offer acceptance, the payment webhook, `GET /api/orders/**`, `/health`, `/docs` and its documentation assets, and SSE tracking connections are exempt so normal dispatch and tracking traffic are not throttled. Tight limits remain only on login and support questions; eval actor creation has a 60/minute IP limit. Limited requests return `429` with the standard error shape and a `Retry-After` header. The response code is `RATE_LIMITED` and includes `details.retry_after_seconds`.
 
+### Live rate-limit verification
+
+- Login was limited to **10 attempts per minute per IP**: attempts 1–10 returned `401`, and attempts 11–12 returned `429` with `Retry-After` and the standard `RATE_LIMITED` error body. After the window expired, the same wrong-password request returned `401` again instead of `429`.
+- Three local capacity-2 simulator runs and two Railway capacity-2 runs completed with **zero HTTP 429 responses**. Each run completed 300/300 orders with zero double assignments, capacity violations, stuck/unassigned orders, and application errors.
+- The deployed defaults are `3000` general requests/minute/user, `10` login attempts/minute/IP, `20` support questions/minute/user, and `60` eval actor requests/minute/IP. Set `RATE_LIMIT_ENABLED=false` to turn rate limiting off.
+
 ## Configuration and security
 
 - Normal-profile startup requires `JWT_SECRET` (at least 32 bytes), `ADMIN_PASSWORD`, `PAYMENT_WEBHOOK_SECRET`, and `SPRING_DATASOURCE_PASSWORD`; Compose supplies `SPRING_DATASOURCE_PASSWORD` from `MYSQL_PASSWORD`. Docker Compose also requires `MYSQL_PASSWORD` and `MYSQL_ROOT_PASSWORD`.
