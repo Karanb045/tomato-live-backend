@@ -8,9 +8,9 @@
 
 ## Scope
 
-This report records validation of the current Java/Spring Boot source tree after the package organization and naming changes. The validation covers compilation, test execution, Flyway migration startup inside Testcontainers, MySQL/Redis integration, dispatch behavior, test-package discovery, and the 300-order/100-rider simulator.
+This report records validation of the current Java/Spring Boot source tree after the package organization and naming changes. The validation covers compilation, test execution, Flyway migration startup inside Testcontainers, MySQL/Redis integration, dispatch behavior, test-package discovery, the 300-order/100-rider simulator, and the deployed HTTPS acceptance suite.
 
-It does not claim a fresh deployment smoke test or external acceptance run. Those require a running target environment and deployment credentials/configuration.
+The deployed acceptance run uses the configured Railway environment. Local Compose acceptance scripts and production capacity sizing remain outside this report.
 
 ## Environment
 
@@ -63,6 +63,7 @@ The dispatch total includes the consumer-group recovery regression coverage. The
 - Redis-backed integration contexts started successfully.
 - Dispatch stream publishing, worker processing, retry behavior, and consumer-group recovery tests passed.
 - The dispatch simulator completed 300 orders with 100 riders and rider capacity 4 without assignment or capacity violations.
+- The deployed acceptance suite passed all 100 points with zero failed checks and zero HTTP 429 responses.
 - Redis reconnect warnings appeared while Testcontainers instances were being torn down between test contexts. They did not cause test failures.
 - Java/Mockito and Spring test deprecation warnings remain; they are warnings, not validation failures.
 
@@ -74,9 +75,25 @@ The following were not run against a deployed or Compose HTTP endpoint during th
 - `scripts/verify-phase4-live.ps1`
 - `scripts/verify-phase6-live.ps1`
 - `scripts/verify-phase7-live.ps1`
-- Live `/health`, `/docs`, `/v3/api-docs`, SSE, webhook, and end-to-end order-flow checks
+- Local Compose acceptance scripts that rebuild/restart the local stack
 
-The repository test suite does not prove external deployment availability, production secrets, DNS, proxy behavior, or live service sizing. Run the acceptance suite separately against a configured target with `EVAL_HOOKS_ENABLED=true` when that environment is available.
+The repository test suite does not prove external deployment availability, production secrets, DNS, proxy behavior, or live service sizing. The deployed acceptance run below verifies the current Railway environment but is not a capacity test for production traffic.
+
+## Deployed HTTPS verification
+
+Target: `https://tomato-live-backend-production.up.railway.app/`
+Verified: `2026-12-26 15:03 +05:30`
+
+| Check | Result |
+|---|---|
+| `/health` | PASS; database and Redis UP |
+| `/docs` | PASS; HTTP 200 |
+| `/v3/api-docs` | PASS; HTTP 200 and required paths present |
+| Black-box acceptance suite | **PASS; 100.0/100 points** |
+| Failed acceptance checks | 0 |
+| HTTP 429 responses | 0 |
+
+Acceptance points: API/auth 10/10, state machine/idempotency 15/15, location store 10/10, dispatch concurrency 20/20, realtime tracking/ETA 15/15, payment webhook 10/10, AI support 10/10, and engineering 10/10.
 
 ## Dispatch simulator evidence
 

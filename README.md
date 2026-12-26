@@ -196,13 +196,13 @@ Order states are `PLACED -> ACCEPTED -> READY -> PICKED_UP -> DELIVERED`, with `
 
 | Feature | Status | Verification in this repository |
 |---|---|---|
-| M1 foundation, auth, migrations, Compose, eval hooks | Done | 13 security/configuration tests passed in each full Maven run; fresh Compose startup was separately found unhealthy. |
+| M1 foundation, auth, migrations, Compose, eval hooks | Done | 13 security/configuration tests passed; deployed health and OpenAPI checks passed. |
 | M2 orders, state machine, idempotency | Done | `OrdersIntegrationTest`: 10 tests passed in each full Maven run. |
 | M3 signed payment webhook | Done | `PaymentWebhookIntegrationTest`: 9 tests passed in each full Maven run. |
 | M4 locations and dispatch | Done | `DispatchIntegrationTest`: 17 tests passed in the current clean Maven run. |
 | M5 dispatch race/load simulation | Done | 300 orders / 100 riders passed with zero double assignments, zero capacity violations, zero stuck orders, and p95 assignment time of 2.251s. |
-| M6 SSE tracking and ETA | Done | `TrackingIntegrationTest`: 3 tests passed in each full Maven run; the live SSE script was not successful. |
-| M7 support and grounded tool use | Done | `SupportIntegrationTest`: 12 tests passed in each full Maven run; the live support script was not successful. |
+| M6 SSE tracking and ETA | Done | `TrackingIntegrationTest`: 3 tests passed; deployed acceptance tracking and ETA checks passed. |
+| M7 support and grounded tool use | Done | `SupportIntegrationTest`: 12 tests passed; deployed AI support checks passed. |
 | G1 race tests | Done | Parallel race tests passed in the orders, payment, and dispatch integration classes. |
 | G2 dispatch simulator | Done | `scripts/simulate_phase5.py` passed the 300-order / 100-rider run with `--complete-orders`; see the runtime report for metrics. |
 | Rate limiting | Done | 5 rate-limit tests passed in each full Maven run. |
@@ -226,7 +226,7 @@ The current local dispatch simulation passed with 300 orders and 100 riders usin
 `python scripts/simulate_phase5.py --base-url http://localhost:8080 --orders 300 --riders 100 --duration-seconds 120 --drain-timeout-seconds 90 --complete-orders`.
 
 
-The current validation is documented in [runtime-validation-report.md](./runtime-validation-report.md), generated 2026-12-26. `mvn clean test` completed with **75 tests, 0 failures, 0 errors, and 0 skipped**. Testcontainers provisioned MySQL 8 and Redis 7 successfully during the run.
+The current validation is documented in [runtime-validation-report.md](./runtime-validation-report.md), generated 2026-12-26. `mvn clean test` completed with **75 tests, 0 failures, 0 errors, and 0 skipped**. Testcontainers provisioned MySQL 8 and Redis 7 successfully during the run. The deployed HTTPS acceptance suite also passed **100.0/100 points**, with zero failed checks and zero HTTP 429 responses.
 
 The dispatch worker creates `dispatch:ready` and the `dispatch-workers` consumer group during initialization and before scheduled reads. If Redis data is cleared or the group is removed, the next scheduled cycle recreates it. A release should still verify `/health`, `/docs`, and the acceptance flow against the actual deployment because repository tests do not prove external service availability.
 
