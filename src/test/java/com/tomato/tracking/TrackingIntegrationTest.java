@@ -1,15 +1,14 @@
 package com.tomato.tracking;
+import com.tomato.tracking.service.TrackingService;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 
 import com.tomato.Phase1IntegrationTestBase;
-import com.tomato.auth.JwtService;
-import com.tomato.riders.RiderLocationService;
+import com.tomato.auth.service.JwtService;
+import com.tomato.riders.service.RiderLocationService;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;

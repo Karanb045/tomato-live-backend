@@ -1,4 +1,6 @@
 spring:
+  # Keep framework defaults in this file. Environment-specific secrets and
+  # endpoints are supplied through environment variables or profile files.
   application:
     name: tomato-live
   task:
@@ -23,12 +25,14 @@ spring:
     enabled: true
   jpa:
     open-in-view: false
+    # Flyway is the schema owner. Validation catches drift without allowing
+    # Hibernate to mutate production tables.
+    hibernate:
+      ddl-auto: validate
     properties:
       hibernate:
         jdbc:
           time_zone: UTC
-    hibernate:
-      ddl-auto: validate
 
 jwt:
   secret: ${JWT_SECRET}
@@ -49,6 +53,12 @@ tracking:
   speed-kmh: ${TRACKING_SPEED_KMH:20}
   preparation-seconds: ${TRACKING_PREPARATION_SECONDS:900}
   heartbeat-seconds: ${TRACKING_HEARTBEAT_SECONDS:15}
+
+dispatch:
+  radius-km: ${DISPATCH_RADIUS_KM:100}
+  worker-concurrency: ${DISPATCH_WORKER_CONCURRENCY:8}
+  jobs:
+    enabled: ${DISPATCH_JOBS_ENABLED:true}
 
 rate-limit:
   enabled: ${RATE_LIMIT_ENABLED:true}
@@ -77,3 +87,4 @@ management:
 # Railway injects PORT; retain 8080 for local development and Compose.
 server:
   port: ${PORT:8080}
+  forward-headers-strategy: framework

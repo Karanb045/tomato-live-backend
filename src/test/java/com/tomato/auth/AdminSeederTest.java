@@ -1,4 +1,5 @@
 package com.tomato.auth;
+import com.tomato.auth.service.AdminSeeder;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 

@@ -1,11 +1,12 @@
 package com.tomato.payments;
+import com.tomato.orders.domain.OrderStatus;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.tomato.Phase1IntegrationTestBase;
-import com.tomato.auth.JwtService;
+import com.tomato.auth.service.JwtService;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;

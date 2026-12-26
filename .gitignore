@@ -2,8 +2,10 @@ target/
 .env
 .env.*
 !.env.example
+.venv/
+__pycache__/
+*.py[cod]
 .vscode/
 .idea/
 .github/modernize/
-tomato_live_build_plan.md
 *.log

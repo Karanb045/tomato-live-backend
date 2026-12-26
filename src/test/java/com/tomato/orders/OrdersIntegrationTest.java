@@ -1,4 +1,5 @@
 package com.tomato.orders;
+import com.tomato.orders.domain.OrderStatus;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -7,7 +8,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 import com.jayway.jsonpath.JsonPath;
 import com.tomato.Phase1IntegrationTestBase;
-import com.tomato.auth.JwtService;
+import com.tomato.auth.service.JwtService;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -68,7 +69,8 @@ class OrdersIntegrationTest extends Phase1IntegrationTestBase {
     @Test
     void migrationsRunAndCreateOrdersAndIdempotencyIndexes() {
         Integer migrationCount = jdbc.queryForObject(
-            "SELECT COUNT(*) FROM flyway_schema_history WHERE version IN ('1', '2', '3', '4') AND success = TRUE",
+            "SELECT COUNT(*) FROM flyway_schema_history " +
+                "WHERE version IN ('1', '2', '3', '4', '5') AND success = TRUE",
             Integer.class);
         Integer customerIndexCount = jdbc.queryForObject(
             "SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics " +
@@ -81,7 +83,7 @@ class OrdersIntegrationTest extends Phase1IntegrationTestBase {
                 "AND column_name = 'idempotency_key' AND collation_name = 'utf8mb4_bin'",
             Integer.class);
 
-        assertEquals(4, migrationCount);
+        assertEquals(5, migrationCount);
         assertEquals(1, customerIndexCount);
         assertEquals(1, idempotencyCollationCount);
     }
@@ -109,6 +111,32 @@ class OrdersIntegrationTest extends Phase1IntegrationTestBase {
         UUID assignedOrderId = insertOrder(OrderStatus.PLACED, "PENDING", rider.id());
         assertEquals(200, getOrder(assignedOrderId.toString(), rider).getResponse().getStatus());
         assertEquals(403, getOrder(assignedOrderId.toString(), otherRider).getResponse().getStatus());
+    }
+
+    @Test
+    void acceptsAlternativeFieldNamesIgnoresUnknownFieldsAndDefaultsMissingDeliveryLocation()
+        throws Exception {
+        String body = "{\"restaurantId\":\"" + restaurant.id() + "\"," +
+            "\"items\":[{\"name\":\"Rice\",\"quantity\":2,\"unit_price\":100,\"ignored\":true}," +
+            "{\"name\":\"Tea\",\"price\":50,\"ignored_item_field\":\"ignored\"}]," +
+            "\"ignored_top_level\":\"ignored\"}";
+        MvcResult created = createRequest(customer, UUID.randomUUID().toString(), body);
+
+        assertEquals(201, created.getResponse().getStatus(), created.getResponse().getContentAsString());
+        assertEquals(250, (int) JsonPath.read(created.getResponse().getContentAsString(), "$.total"));
+        String orderId = json(created, "$.id");
+        assertEquals(12.97, jdbc.queryForObject(
+            "SELECT delivery_lat FROM orders WHERE id = ?", Double.class, orderId), 0.0001);
+        assertEquals(77.59, jdbc.queryForObject(
+            "SELECT delivery_lng FROM orders WHERE id = ?", Double.class, orderId), 0.0001);
+
+        jdbc.update("UPDATE orders SET payment_status = 'PAID' WHERE id = ?", orderId);
+        MvcResult accepted = mockMvc.perform(post("/api/orders/{orderId}/status", orderId)
+                .header("Authorization", "Bearer " + restaurant.token())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"new_status\":\"ACCEPTED\",\"ignored_status_field\":true}"))
+            .andReturn();
+        assertEquals(200, accepted.getResponse().getStatus(), accepted.getResponse().getContentAsString());
     }
 
     @Test

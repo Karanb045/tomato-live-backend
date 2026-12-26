@@ -1,4 +1,9 @@
 package com.tomato.support;
+import com.tomato.support.service.SupportService;
+import com.tomato.support.domain.DelayReason;
+import com.tomato.support.domain.SupportFallbackReason;
+import com.tomato.support.exception.ModelUnavailableException;
+import com.tomato.support.infrastructure.ChatCompletionClient;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -18,11 +23,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.tomato.Phase1IntegrationTestBase;
-import com.tomato.auth.AuthPrincipal;
-import com.tomato.auth.JwtService;
-import com.tomato.orders.OrderStatus;
-import com.tomato.riders.RiderLocationService;
-import com.tomato.tracking.TrackingService;
+import com.tomato.auth.security.AuthPrincipal;
+import com.tomato.auth.service.JwtService;
+import com.tomato.orders.domain.OrderStatus;
+import com.tomato.riders.service.RiderLocationService;
+import com.tomato.tracking.service.TrackingService;
 import java.net.http.HttpTimeoutException;
 import java.util.List;
 import java.util.Map;

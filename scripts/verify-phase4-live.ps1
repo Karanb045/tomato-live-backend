@@ -457,13 +457,25 @@ try {
     if ($remoteMode) {
         Write-Skipped "Rider current and reserved load after delivery"
     } else {
-        foreach ($riderActor in $actors.riders) {
-            $load = Invoke-MySqlScalar (
-                "SELECT CONCAT(current_load, ',', reserved_load) FROM rider WHERE id='" +
-                $riderActor.id + "'")
-            if ($load -ne "0,0") {
-                throw "Rider load after delivery was not zero for rider $($riderActor.id)"
+        $loadDeadline = (Get-Date).AddSeconds(10)
+        $nonZeroLoads = @()
+        do {
+            $nonZeroLoads = @()
+            foreach ($riderActor in $actors.riders) {
+                $load = Invoke-MySqlScalar (
+                    "SELECT CONCAT(current_load, ',', reserved_load) FROM rider WHERE id='" +
+                    $riderActor.id + "'")
+                if ($load -ne "0,0") {
+                    $nonZeroLoads += "$($riderActor.id)=$load"
+                }
             }
+            if ($nonZeroLoads.Count -eq 0) {
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        } while ((Get-Date) -lt $loadDeadline)
+        if ($nonZeroLoads.Count -gt 0) {
+            throw "Rider loads after delivery were not zero: $($nonZeroLoads -join ', ')"
         }
         Write-Pass "Both riders have current_load=0 and reserved_load=0 after delivery"
     }

@@ -1,4 +1,6 @@
 package com.tomato.dispatch;
+import com.tomato.dispatch.service.DispatchService;
+import com.tomato.dispatch.infrastructure.DispatchStreamWorker;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -10,11 +12,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 import com.jayway.jsonpath.JsonPath;
 import com.tomato.Phase1IntegrationTestBase;
-import com.tomato.auth.AuthPrincipal;
-import com.tomato.auth.JwtService;
-import com.tomato.orders.OrderService;
-import com.tomato.orders.OrderStatus;
-import com.tomato.riders.RiderLocationService;
+import com.tomato.auth.security.AuthPrincipal;
+import com.tomato.auth.service.JwtService;
+import com.tomato.orders.service.OrderService;
+import com.tomato.orders.domain.OrderStatus;
+import com.tomato.riders.service.RiderLocationService;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -76,6 +78,9 @@ class DispatchIntegrationTest extends Phase1IntegrationTestBase {
 
     @BeforeEach
     void seedActorsAndResetRedis() {
+        jdbc.update("UPDATE offer SET status = 'CANCELLED' WHERE status = 'PENDING'");
+        jdbc.update("UPDATE orders SET status = 'CANCELLED' WHERE status = 'READY'");
+        jdbc.update("UPDATE dispatch_outbox SET published_at = SYSDATE(6) WHERE published_at IS NULL");
         redis.delete(List.of(
             RiderLocationService.GEO_KEY,
             RiderLocationService.LAST_SEEN_KEY,
@@ -91,9 +96,9 @@ class DispatchIntegrationTest extends Phase1IntegrationTestBase {
 
     @Test
     void migrationLocationEndpointsAndRiderOwnershipAreVerified() throws Exception {
-        assertEquals(4, jdbc.queryForObject(
+        assertEquals(5, jdbc.queryForObject(
             "SELECT COUNT(*) FROM flyway_schema_history " +
-                "WHERE version IN ('1', '2', '3', '4') AND success = TRUE",
+                "WHERE version IN ('1', '2', '3', '4', '5') AND success = TRUE",
             Integer.class));
 
         MvcResult updated = postLocation(rider, rider.id(), RESTAURANT_LAT, RESTAURANT_LNG);
@@ -112,6 +117,15 @@ class DispatchIntegrationTest extends Phase1IntegrationTestBase {
         MvcResult offers = getOffers(rider, rider.id());
         assertEquals(200, offers.getResponse().getStatus());
         assertEquals(0, ((List<?>) JsonPath.read(offers.getResponse().getContentAsString(), "$.offers")).size());
+    }
+
+    @Test
+    void scheduledConsumptionRecreatesMissingDispatchConsumerGroup() {
+        redis.delete(DispatchStreamWorker.STREAM_KEY);
+
+        assertDoesNotThrow(() -> streamWorker.consumeStreamBatch());
+        assertTrue(Boolean.TRUE.equals(redis.hasKey(DispatchStreamWorker.STREAM_KEY)));
+        assertDoesNotThrow(() -> streamWorker.reclaimPendingMessages(Duration.ZERO));
     }
 
     @Test
@@ -257,7 +271,16 @@ class DispatchIntegrationTest extends Phase1IntegrationTestBase {
         }
 
         long startNanos = System.nanoTime();
-        for (UUID orderId : orderIds) {
+        for (int i = 0; i < orderIds.size(); i++) {
+            if (i > 0 && i % 50 == 0) {
+                for (int riderIndex = 0; riderIndex < riders.size(); riderIndex++) {
+                    locations.recordLocation(
+                        riders.get(riderIndex).id(),
+                        RESTAURANT_LAT + riderIndex * 0.00001,
+                        RESTAURANT_LNG);
+                }
+            }
+            UUID orderId = orderIds.get(i);
             dispatch.dispatchReadyOrder(orderId);
             UUID offerId = offerId(orderId);
             dispatch.acceptOffer(UUID.fromString(riderForOffer(offerId)), offerId);
@@ -457,12 +480,29 @@ class DispatchIntegrationTest extends Phase1IntegrationTestBase {
         }
         Actor fartherFreeRider = seedActor("RIDER", 1);
         locations.recordLocation(
-            fartherFreeRider.id(), RESTAURANT_LAT + 1.0, RESTAURANT_LNG + 1.0);
+            fartherFreeRider.id(), RESTAURANT_LAT + 0.01, RESTAURANT_LNG + 0.01);
         UUID orderId = insertOrder("READY");
 
         dispatch.dispatchReadyOrder(orderId);
 
         assertEquals(fartherFreeRider.id().toString(), riderForOffer(offerId(orderId)));
+    }
+
+    @Test
+    void dispatchHonorsTheDefaultOneHundredKilometerRadiusBoundaryFromRestaurant() {
+        locations.recordLocation(rider.id(), RESTAURANT_LAT + 0.92, RESTAURANT_LNG);
+        UUID orderId = insertOrder("READY");
+
+        dispatch.dispatchReadyOrder(orderId);
+
+        assertEquals(0, offerCount(orderId));
+
+        Actor insideRider = seedActor("RIDER", 2);
+        locations.recordLocation(insideRider.id(), RESTAURANT_LAT + 0.89, RESTAURANT_LNG);
+        UUID insideOrderId = insertOrder("READY");
+        dispatch.dispatchReadyOrder(insideOrderId);
+
+        assertEquals(insideRider.id().toString(), riderForOffer(offerId(insideOrderId)));
     }
 
     @Test

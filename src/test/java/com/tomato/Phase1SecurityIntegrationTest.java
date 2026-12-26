@@ -1,11 +1,15 @@
 package com.tomato;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.tomato.auth.JwtService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tomato.auth.service.JwtService;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,6 +34,7 @@ class Phase1SecurityIntegrationTest extends Phase1IntegrationTestBase {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private JwtService jwtService;
     @Autowired private org.springframework.core.env.Environment environment;
+    @Autowired private ObjectMapper objectMapper;
 
     @Test
     void serverPortUsesPlatformPortWithLocalFallback() {
@@ -133,6 +138,28 @@ class Phase1SecurityIntegrationTest extends Phase1IntegrationTestBase {
             .andExpect(jsonPath("$.status").value("UP"))
             .andExpect(jsonPath("$.components.database.status").value("UP"))
             .andExpect(jsonPath("$.components.redis.status").value("UP"));
+    }
+
+    @Test
+    void openApiDeclaresIdempotencyAndWebhookSignatureHeadersRequired() throws Exception {
+        MvcResult result = mockMvc.perform(get("/v3/api-docs"))
+            .andExpect(status().isOk())
+            .andReturn();
+        JsonNode paths = objectMapper.readTree(result.getResponse().getContentAsString())
+            .path("paths");
+
+        assertRequiredHeader(paths.path("/api/orders").path("post"), "Idempotency-Key");
+        assertRequiredHeader(paths.path("/api/payments/webhook").path("post"), "X-Signature");
+    }
+
+    private void assertRequiredHeader(JsonNode operation, String headerName) {
+        for (JsonNode parameter : operation.path("parameters")) {
+            if (headerName.equals(parameter.path("name").asText())) {
+                assertTrue(parameter.path("required").asBoolean(), headerName);
+                return;
+            }
+        }
+        fail("OpenAPI does not declare " + headerName);
     }
 
     private String login(String password) throws Exception {

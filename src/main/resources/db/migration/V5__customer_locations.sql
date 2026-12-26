@@ -1,0 +1,3 @@
+ALTER TABLE customer
+    ADD COLUMN lat DOUBLE,
+    ADD COLUMN lng DOUBLE;
